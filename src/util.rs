@@ -563,6 +563,18 @@ pub fn checked_id<'a>(id: &'a str, what: &str, hint: &str) -> &'a str {
     id
 }
 
+/// Seconds as the largest unit that divides them exactly — `3600` is `1h`,
+/// `5400` is `90m`, `0` is `0s` — so a listing reads the way a duration flag
+/// (`--every`, `--bucket`, `--window`) was written.
+pub fn format_duration(seconds: u64) -> String {
+    for (unit, size) in [("d", 86_400u64), ("h", 3_600), ("m", 60)] {
+        if seconds.is_multiple_of(size) && seconds >= size {
+            return format!("{}{unit}", seconds / size);
+        }
+    }
+    format!("{seconds}s")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

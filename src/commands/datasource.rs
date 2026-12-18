@@ -43,8 +43,8 @@ use crate::client::ingest::{
 };
 use crate::commands::datasource_wizard;
 use crate::commands::ingest_common::{
-    POLL_INTERVAL, cell, date_cell, empty_notice, fail, field, hint, parse_json_arg, render,
-    with_spinner,
+    POLL_INTERVAL, cell, compact_json, date_cell, empty_notice, fail, field, hint, parse_json_arg,
+    render, with_spinner,
 };
 use crate::util;
 
@@ -1356,11 +1356,6 @@ fn json_scalar(v: &serde_json::Value) -> String {
     v.as_str()
         .map(str::to_string)
         .unwrap_or_else(|| v.to_string())
-}
-
-/// One-line JSON for a detail-view value.
-fn compact_json(v: &serde_json::Value) -> String {
-    serde_json::to_string(v).unwrap_or_else(|_| "-".into())
 }
 
 #[cfg(test)]

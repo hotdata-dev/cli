@@ -12,7 +12,7 @@
 use crate::client::sdk::{self, Api, ApiError};
 use crate::commands::databases;
 use crate::output;
-use crate::util;
+use crate::util::{self, format_duration};
 use reqwest::{Method, StatusCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -264,17 +264,6 @@ fn parse_duration(input: &str) -> Result<u64, String> {
         Some(secs) if i64::try_from(secs).is_ok() => Ok(secs),
         _ => Err(format!("'{input}' is too long a duration")),
     }
-}
-
-/// Seconds as the largest unit that divides them exactly: `3600` is `1h`,
-/// `5400` is `90m`. The inverse of [`parse_duration`].
-fn format_duration(secs: u64) -> String {
-    for (per_unit, suffix) in [(86_400, 'd'), (3600, 'h'), (60, 'm')] {
-        if secs != 0 && secs.is_multiple_of(per_unit) {
-            return format!("{}{suffix}", secs / per_unit);
-        }
-    }
-    format!("{secs}s")
 }
 
 // --- measures ----------------------------------------------------------------

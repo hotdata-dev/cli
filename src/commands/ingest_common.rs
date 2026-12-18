@@ -8,7 +8,7 @@
 //! date cell. Each group keeps its own request-building logic.
 
 pub use crate::output::{empty_notice, fail, hint, render};
-use crate::util;
+use crate::util::{self, format_duration};
 
 /// Detail-view label column. Wide enough for the longest label in the group
 /// (`config version:`), so the values in `datasource show` / `ingest show` /
@@ -48,6 +48,11 @@ pub fn with_spinner<T>(
 pub fn field(label: &str, value: &str) {
     use crate::style::Stylize;
     println!("{}{}", format!("{label:<LABEL_WIDTH$}").dark_grey(), value);
+}
+
+/// One-line JSON for a detail-view value.
+pub fn compact_json(v: &serde_json::Value) -> String {
+    serde_json::to_string(v).unwrap_or_else(|_| "-".into())
 }
 
 /// CREATED/STARTED cell for the listing tables — util::format_date, aligned
@@ -223,17 +228,6 @@ pub fn schedule_cell(
         (None, Some(next)) => format!("next {}", util::format_date(next)),
         (None, None) => "-".into(),
     }
-}
-
-/// Seconds back to the compact form `--every` accepts, so a listing reads the
-/// way the flag was written.
-pub fn format_duration(seconds: u64) -> String {
-    for (unit, size) in [("d", 86_400u64), ("h", 3_600), ("m", 60)] {
-        if seconds.is_multiple_of(size) && seconds >= size {
-            return format!("{}{unit}", seconds / size);
-        }
-    }
-    format!("{seconds}s")
 }
 
 // --- run status vocabulary -------------------------------------------------
