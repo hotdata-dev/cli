@@ -1,3 +1,8 @@
+## [0.49.0] - 2026-12-18
+
+### 🚀 Features
+
+- Query --param, usage --until/ingest_bytes, gzip stream append (#412)
 ## [0.48.1] - 2026-12-11
 
 ### 🐛 Bug Fixes
