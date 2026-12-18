@@ -21,7 +21,7 @@ jobs:
           app-id: ${{ secrets.HOTDATA_AUTOMATION_APP_ID }}
           private-key: ${{ secrets.HOTDATA_AUTOMATION_PRIVATE_KEY }}
           owner: hotdata-dev
-          repositories: homebrew-tap,hotdata-cli
+          repositories: homebrew-tap,cli
 
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
@@ -71,6 +71,6 @@ jobs:
           if [ -z "$TAG" ] || [ "$TAG" = "null" ]; then
             exit 0
           fi
-          for asset in $(gh release view "$TAG" --repo hotdata-dev/hotdata-cli --json assets -q '.assets[].name' | grep '\.rb$'); do
-            gh release delete-asset "$TAG" "$asset" --repo hotdata-dev/hotdata-cli --yes
+          for asset in $(gh release view "$TAG" --repo hotdata-dev/cli --json assets -q '.assets[].name' | grep '\.rb$'); do
+            gh release delete-asset "$TAG" "$asset" --repo hotdata-dev/cli --yes
           done
