@@ -374,10 +374,10 @@ fn main() {
                                 }) => {
                                     let db = db_flag.as_deref().or(database.as_deref());
                                     // Scope to a database when one is addressable
-                                    // (flag / group positional / active), else list
+                                    // (flag / group positional / HOTDATA_DATABASE / active), else list
                                     // every table in the workspace.
                                     if db.is_some()
-                                        || crate::config::load_current_database(
+                                        || crate::config::current_database(
                                             &crate::config::active_profile_key(),
                                             &workspace_id,
                                         )
@@ -483,7 +483,7 @@ fn main() {
                                     &client::sdk::Api::new(Some(&workspace_id)),
                                     flag,
                                 )),
-                                None => config::load_current_database(&crate::config::active_profile_key(), &workspace_id),
+                                None => config::current_database(&crate::config::active_profile_key(), &workspace_id),
                             }
                             .unwrap_or_else(|| {
                                 eprintln!(

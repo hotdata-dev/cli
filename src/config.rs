@@ -603,6 +603,29 @@ pub fn load_current_database(profile: &str, workspace_id: &str) -> Option<String
         .cloned()
 }
 
+/// Env var that pins the current database for one invocation, overriding the
+/// one saved with `databases use`.
+pub const DATABASE_ENV: &str = "HOTDATA_DATABASE";
+
+/// The current database for `workspace_id`: `HOTDATA_DATABASE` when set (and
+/// non-empty), else the one saved with `databases use`. Every command that
+/// falls back to "the current database" when no `--database` flag is given
+/// goes through this, so the env var is honored everywhere the same way.
+pub fn current_database(profile: &str, workspace_id: &str) -> Option<String> {
+    pick_current_database(std::env::var(DATABASE_ENV).ok(), || {
+        load_current_database(profile, workspace_id)
+    })
+}
+
+/// Precedence core of [`current_database`]: a non-empty env value wins over
+/// the saved one (which is only loaded when the env value is absent).
+fn pick_current_database(
+    env: Option<String>,
+    saved: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    env.filter(|v| !v.trim().is_empty()).or_else(saved)
+}
+
 pub fn clear_current_database(profile: &str, workspace_id: &str) -> Result<(), String> {
     update_config(false, |config_file| {
         if let Some(entry) = config_file.profiles.get_mut(profile) {
@@ -682,6 +705,33 @@ pub mod test_helpers {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn current_database_env_wins_over_saved() {
+        let picked = pick_current_database(Some("db_env".into()), || Some("db_saved".into()));
+        assert_eq!(picked.as_deref(), Some("db_env"));
+    }
+
+    #[test]
+    fn current_database_falls_back_to_saved_without_env() {
+        let picked = pick_current_database(None, || Some("db_saved".into()));
+        assert_eq!(picked.as_deref(), Some("db_saved"));
+        assert_eq!(pick_current_database(None, || None), None);
+    }
+
+    #[test]
+    fn current_database_ignores_empty_env() {
+        let picked = pick_current_database(Some("  ".into()), || Some("db_saved".into()));
+        assert_eq!(picked.as_deref(), Some("db_saved"));
+    }
+
+    #[test]
+    fn current_database_skips_saved_lookup_when_env_set() {
+        let picked = pick_current_database(Some("db_env".into()), || {
+            panic!("saved database must not be loaded when the env var is set")
+        });
+        assert_eq!(picked.as_deref(), Some("db_env"));
+    }
+
     use super::test_helpers::with_temp_config_dir;
     use super::*;
 

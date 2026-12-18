@@ -228,8 +228,8 @@ hotdata databases tables show <table|schema.table|catalog.schema.table> [-d|--da
 
 **`databases tables list`**
 - **Always use this command to discover available tables.** Do NOT query `information_schema` via `hotdata query`.
-- With a **current database set** (`hotdata databases use <id>`) or `--database <id>` (this command only): lists tables in that database — format `<catalog>.<schema>.<table>`, columns `TABLE`, `SYNCED`, `LAST_SYNC`.
-- With **no current database** and no `--database`: lists all tables across the workspace — format `<source>.<schema>.<table>`, same columns.
+- With a **current database set** (`hotdata databases use <id>` or `HOTDATA_DATABASE`) or `--database <id>` (this command only): lists tables in that database — format `<catalog>.<schema>.<table>`, columns `TABLE`, `SYNCED`, `LAST_SYNC`.
+- With **no current database**, no `HOTDATA_DATABASE`, and no `--database`: lists all tables across the workspace — format `<source>.<schema>.<table>`, same columns.
 - `--schema` and `--table` support SQL `%` wildcard patterns (e.g. `--table order%`).
 - Results are paginated (default 100 per page); a `--cursor` token is printed when more are available.
 
