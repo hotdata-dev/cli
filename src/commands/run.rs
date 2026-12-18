@@ -20,8 +20,8 @@
 
 use crate::client::ingest::{IngestClient, Run};
 use crate::commands::ingest_common::{
-    cell, field, hint, is_terminal, poll_until, presented_run_status, render, run_exit_code,
-    run_status_cell, wait_timed_out,
+    cell, compact_json, field, hint, is_terminal, poll_until, presented_run_status, render,
+    run_exit_code, run_status_cell, wait_timed_out,
 };
 use crate::util;
 
@@ -106,8 +106,4 @@ fn watch(client: &IngestClient, run_id: &str, timeout_secs: u64) -> Run {
         Ok(run) => run,
         Err(_) => wait_timed_out(&format!("hotdata ingest run {run_id} --wait")),
     }
-}
-
-fn compact_json(v: &serde_json::Value) -> String {
-    serde_json::to_string(v).unwrap_or_else(|_| "-".into())
 }

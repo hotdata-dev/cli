@@ -1,19 +1,17 @@
-//! Slim raw-HTTP helper for endpoints with no SDK operation.
+//! Blocking HTTP client for endpoints with no SDK operation.
 //!
-//! The SDK seam (`src/sdk.rs`) covers the generated API surface, but a handful
-//! of endpoints must stay on hand-rolled `reqwest::blocking`:
+//! The SDK seam (`src/client/sdk.rs`) covers the generated API surface, but a
+//! handful of callers stay on hand-rolled `reqwest::blocking`:
 //!
 //! * the PKCE / OAuth token endpoints (`/o/token/`, `/v1/auth/token`) — owned
 //!   by `jwt.rs`, no SDK equivalent for the `authorization_code` grant;
-//! * `skill.rs`'s arbitrary-URL markdown fetch.
+//! * credential probing (`credentials.rs`), support reports (`support.rs`),
+//!   and the ingest API client (`ingest.rs`).
 //!
-//! This module owns the timeout-bounded blocking client builder and a thin
-//! bearer/header request builder. Token freshness is `jwt::ensure_access_token`'s
-//! job (proactive refresh at the 30s leeway), so these helpers carry no
-//! 401-retry loop.
+//! This module owns only the timeout-bounded client builder they share. Token
+//! freshness is `jwt::ensure_access_token`'s job (proactive refresh at the 30s
+//! leeway), so nothing here retries on 401.
 
-// Not every helper here is wired to a call site yet; the allow keeps the build
-// warning-free.
 use std::time::Duration;
 
 /// Cap on any single (non-upload) HTTP request. Connection create + synchronous

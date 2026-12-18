@@ -538,6 +538,13 @@ pub(crate) fn sdk_base_path(api_url: &str) -> String {
 /// resolved bearer. Generated SDK ops inject the api_key headers themselves; the
 /// raw seam helpers ([`Api::get_json`] etc.) bypass the generated client, so
 /// they funnel through this one place rather than repeating the block per verb.
+/// Parse a raw seam response body, mapping a parse failure to the same
+/// `error parsing response` transport error every raw caller reports.
+pub fn parse_json<T: serde::de::DeserializeOwned>(body: &str) -> Result<T, ApiError> {
+    serde_json::from_str(body)
+        .map_err(|e| ApiError::Transport(format!("error parsing response: {e}")))
+}
+
 async fn apply_seam_headers(
     mut req: reqwest::RequestBuilder,
     cfg: &Configuration,
@@ -908,31 +915,33 @@ impl Api {
         path: &str,
         query: &[(&str, String)],
     ) -> Result<T, ApiError> {
-        let cfg = self.client.configuration();
-        let url = format!("{}/v1{path}", cfg.base_path);
-        let database_id = self.database_id.clone();
-        rt().block_on(async move {
-            let mut req = cfg.client.request(reqwest::Method::GET, &url);
+        let (status, _, body) = self.execute(reqwest::Method::GET, path, |mut req| {
             if !query.is_empty() {
                 req = req.query(query);
             }
-            req = apply_seam_headers(req, cfg, database_id.as_deref()).await;
+            req
+        })?;
+        if !status.is_success() {
+            return Err(ApiError::Status { status, body });
+        }
+        parse_json(&body)
+    }
 
-            let resp = req
-                .send()
-                .await
-                .map_err(|e| ApiError::Transport(format!("error connecting to API: {e}")))?;
-            let status = resp.status();
-            let body = resp
-                .text()
-                .await
-                .map_err(|e| ApiError::Transport(format!("error connecting to API: {e}")))?;
-            if !status.is_success() {
-                return Err(ApiError::Status { status, body });
-            }
-            serde_json::from_str(&body)
-                .map_err(|e| ApiError::Transport(format!("error parsing response: {e}")))
-        })
+    /// [`send_raw`](Self::send_raw) with a status check: a non-success status
+    /// is an error carrying the server's body, success returns the body text.
+    pub fn send_checked(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<&serde_json::Value>,
+    ) -> Result<String, ApiError> {
+        let (status, _, text) = self.send_raw(method, path, query, body, None)?;
+        if status.is_success() {
+            Ok(text)
+        } else {
+            Err(ApiError::Status { status, body: text })
+        }
     }
 
     /// Issue an authenticated `POST {base}/v1{path}` with a JSON body through
@@ -961,25 +970,7 @@ impl Api {
         path: &str,
         body: &serde_json::Value,
     ) -> Result<(reqwest::StatusCode, reqwest::header::HeaderMap, String), ApiError> {
-        let cfg = self.client.configuration();
-        let url = format!("{}/v1{path}", cfg.base_path);
-        let database_id = self.database_id.clone();
-        rt().block_on(async move {
-            let mut req = cfg.client.request(reqwest::Method::POST, &url).json(body);
-            req = apply_seam_headers(req, cfg, database_id.as_deref()).await;
-
-            let resp = req
-                .send()
-                .await
-                .map_err(|e| ApiError::Transport(format!("error connecting to API: {e}")))?;
-            let status = resp.status();
-            let headers = resp.headers().clone();
-            let body = resp
-                .text()
-                .await
-                .map_err(|e| ApiError::Transport(format!("error connecting to API: {e}")))?;
-            Ok((status, headers, body))
-        })
+        self.execute(reqwest::Method::POST, path, |req| req.json(body))
     }
 
     /// Issue an authenticated `DELETE {base}/v1{path}` through the SDK
@@ -991,24 +982,8 @@ impl Api {
     /// returned as `Ok((status, body))` rather than an error and the caller
     /// renders the server's own message.
     pub fn delete_raw(&self, path: &str) -> Result<(reqwest::StatusCode, String), ApiError> {
-        let cfg = self.client.configuration();
-        let url = format!("{}/v1{path}", cfg.base_path);
-        let database_id = self.database_id.clone();
-        rt().block_on(async move {
-            let mut req = cfg.client.request(reqwest::Method::DELETE, &url);
-            req = apply_seam_headers(req, cfg, database_id.as_deref()).await;
-
-            let resp = req
-                .send()
-                .await
-                .map_err(|e| ApiError::Transport(format!("error connecting to API: {e}")))?;
-            let status = resp.status();
-            let body = resp
-                .text()
-                .await
-                .map_err(|e| ApiError::Transport(format!("error connecting to API: {e}")))?;
-            Ok((status, body))
-        })
+        self.execute(reqwest::Method::DELETE, path, |req| req)
+            .map(|(status, _, body)| (status, body))
     }
 
     /// Issue an authenticated request to `{base}/v1{path}` through the SDK
@@ -1028,11 +1003,7 @@ impl Api {
         body: Option<&serde_json::Value>,
         timeout: Option<std::time::Duration>,
     ) -> Result<(reqwest::StatusCode, reqwest::header::HeaderMap, String), ApiError> {
-        let cfg = self.client.configuration();
-        let url = format!("{}/v1{path}", cfg.base_path);
-        let database_id = self.database_id.clone();
-        rt().block_on(async move {
-            let mut req = cfg.client.request(method, &url);
+        self.execute(method, path, |mut req| {
             if !query.is_empty() {
                 req = req.query(query);
             }
@@ -1042,19 +1013,7 @@ impl Api {
             if let Some(timeout) = timeout {
                 req = req.timeout(timeout);
             }
-            req = apply_seam_headers(req, cfg, database_id.as_deref()).await;
-
-            let resp = req
-                .send()
-                .await
-                .map_err(|e| ApiError::Transport(format!("error connecting to API: {e}")))?;
-            let status = resp.status();
-            let headers = resp.headers().clone();
-            let body = resp
-                .text()
-                .await
-                .map_err(|e| ApiError::Transport(format!("error connecting to API: {e}")))?;
-            Ok((status, headers, body))
+            req
         })
     }
 
@@ -1074,19 +1033,31 @@ impl Api {
         body: Vec<u8>,
         gzip: bool,
     ) -> Result<(reqwest::StatusCode, reqwest::header::HeaderMap, String), ApiError> {
+        self.execute(reqwest::Method::POST, path, |mut req| {
+            req = req.header(reqwest::header::CONTENT_TYPE, "application/json");
+            if gzip {
+                req = req.header(reqwest::header::CONTENT_ENCODING, "gzip");
+            }
+            req.body(body)
+        })
+    }
+
+    /// The one request path every raw seam call shares: build
+    /// `{base}/v1{path}`, let the caller add query/body/headers, apply the
+    /// seam's auth headers, send, and read the body as text. Non-success is
+    /// returned as `Ok` so each caller decides what a status means.
+    fn execute(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        build: impl FnOnce(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
+    ) -> Result<(reqwest::StatusCode, reqwest::header::HeaderMap, String), ApiError> {
         let cfg = self.client.configuration();
         let url = format!("{}/v1{path}", cfg.base_path);
         let database_id = self.database_id.clone();
         rt().block_on(async move {
-            let mut req = cfg
-                .client
-                .request(reqwest::Method::POST, &url)
-                .header(reqwest::header::CONTENT_TYPE, "application/json");
-            if gzip {
-                req = req.header(reqwest::header::CONTENT_ENCODING, "gzip");
-            }
-            req = req.body(body);
-            req = apply_seam_headers(req, cfg, database_id.as_deref()).await;
+            let req = build(cfg.client.request(method, &url));
+            let req = apply_seam_headers(req, cfg, database_id.as_deref()).await;
 
             let resp = req
                 .send()

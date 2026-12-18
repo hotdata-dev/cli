@@ -605,20 +605,11 @@ struct ReportOutput<'a> {
 }
 
 fn print_success(issue: &SupportIssue, replay: bool, logs_attached: bool, output: &str) {
-    match output {
-        // json/yaml stay the issue object plus `replay`: a caller parsing
-        // these passed --logs itself and already knows.
-        "json" => println!(
-            "{}",
-            serde_json::to_string_pretty(&ReportOutput { issue, replay }).unwrap()
-        ),
-        "yaml" => print!(
-            "{}",
-            serde_yaml::to_string(&ReportOutput { issue, replay }).unwrap()
-        ),
-        "table" => println!("{}", success_table(issue, replay, logs_attached)),
-        _ => unreachable!(),
-    }
+    // json/yaml stay the issue object plus `replay`: a caller parsing
+    // these passed --logs itself and already knows.
+    crate::output::render(output, &ReportOutput { issue, replay }, || {
+        println!("{}", success_table(issue, replay, logs_attached))
+    });
 }
 
 /// The table-mode confirmation as text — pure, so what it renders is tested

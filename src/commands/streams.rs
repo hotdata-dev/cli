@@ -14,8 +14,10 @@
 //! `HashMap`s, which would shuffle the key order the first request turns into
 //! the table's column order.
 
-use crate::client::sdk::{Api, ApiError};
+use crate::client::sdk::{self, Api, ApiError};
 use crate::commands::{databases, json_rows};
+use crate::output;
+use crate::util;
 use reqwest::{Method, StatusCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -325,24 +327,14 @@ fn stream_path(id: &str) -> String {
     format!("/streams/{id}")
 }
 
-fn parse_json(body: &str) -> Result<Value, ApiError> {
-    serde_json::from_str(body)
-        .map_err(|e| ApiError::Transport(format!("error parsing response: {e}")))
-}
-
 /// Send one request; a non-success status is an error carrying the server's
 /// body.
 fn send(api: &Api, method: Method, path: &str, body: Option<&Value>) -> Result<String, ApiError> {
-    let (status, _, text) = api.send_raw(method, path, &[], body, None)?;
-    if status.is_success() {
-        Ok(text)
-    } else {
-        Err(ApiError::Status { status, body: text })
-    }
+    api.send_checked(method, path, &[], body)
 }
 
 fn create_stream(api: &Api, database_id: &str, body: &Value) -> Result<Value, ApiError> {
-    parse_json(&send(
+    sdk::parse_json(&send(
         api,
         Method::POST,
         &format!("/databases/{database_id}/streams"),
@@ -351,7 +343,7 @@ fn create_stream(api: &Api, database_id: &str, body: &Value) -> Result<Value, Ap
 }
 
 fn get_stream(api: &Api, id: &str) -> Result<Value, ApiError> {
-    parse_json(&send(api, Method::GET, &stream_path(id), None)?)
+    sdk::parse_json(&send(api, Method::GET, &stream_path(id), None)?)
 }
 
 /// The body of an update: a text index on each named column.
@@ -364,7 +356,7 @@ fn update_body(columns: &[String]) -> Value {
 }
 
 fn update_stream(api: &Api, id: &str, body: &Value) -> Result<Value, ApiError> {
-    parse_json(&send(api, Method::PATCH, &stream_path(id), Some(body))?)
+    sdk::parse_json(&send(api, Method::PATCH, &stream_path(id), Some(body))?)
 }
 
 fn delete_stream(api: &Api, id: &str) -> Result<(), ApiError> {
@@ -403,37 +395,14 @@ fn fail(e: &ApiError) -> ! {
     std::process::exit(1);
 }
 
-fn exit_with(message: &str) -> ! {
-    use crate::style::Stylize;
-    eprintln!("{}", format!("error: {message}").red());
-    std::process::exit(1);
-}
-
-/// The database `create` addresses: `--database`, else the current one
-/// (`HOTDATA_DATABASE`, or the one set with `databases use`).
-fn database_id(api: &Api, flag: Option<&str>) -> String {
-    match flag.or(api.database_id()) {
-        Some(key) => databases::resolve_database_flag(api, key),
-        None => exit_with(
-            "no database: pass --database <id>, or set a current database with \
-             `hotdata databases use <id>`",
-        ),
-    }
-}
-
 /// A stream id as a path segment. Ids are opaque tokens `create` prints;
 /// anything else (a table name, say) is refused here rather than sent.
 fn checked_id(id: &str) -> &str {
-    if id.is_empty()
-        || !id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-    {
-        exit_with(&format!(
-            "'{id}' is not a stream id; `hotdata streams create` prints one (`strm…`)"
-        ));
-    }
-    id
+    util::checked_id(
+        id,
+        "stream id",
+        "`hotdata streams create` prints one (`strm…`)",
+    )
 }
 
 // --- appending ---------------------------------------------------------------
@@ -604,7 +573,7 @@ fn send_batch(
             if *gzip == Gzip::Unknown {
                 *gzip = Gzip::On;
             }
-            return parse_json(&text);
+            return sdk::parse_json(&text);
         }
         // A server without gzip support reads the compressed bytes as bad
         // JSON (400), or a proxy refuses the encoding (415). Retry this batch
@@ -941,7 +910,7 @@ fn print_stream(s: &Stream) {
 fn create(workspace_id: &str, database: Option<&str>, request: &CreateRequest<'_>, output: &str) {
     use crate::style::Stylize;
     let api = Api::new(Some(workspace_id));
-    let database_id = database_id(&api, database);
+    let database_id = databases::resolve_database_or_current(&api, database);
     let stream =
         create_stream(&api, &database_id, &create_body(request)).unwrap_or_else(|e| fail(&e));
     // Print the id from the raw response first: the stream exists now, and
@@ -989,9 +958,9 @@ fn append(workspace_id: &str, id: &str, file: Option<&str>, output: &str) {
     let src: Box<dyn Read + Send> = match file {
         Some(path) => Box::new(
             std::fs::File::open(path)
-                .unwrap_or_else(|e| exit_with(&format!("cannot open '{path}': {e}"))),
+                .unwrap_or_else(|e| output::fail(&format!("cannot open '{path}': {e}"))),
         ),
-        None if std::io::stdin().is_terminal() => exit_with(
+        None if std::io::stdin().is_terminal() => output::fail(
             "no rows: pass --file <path>, or pipe JSON rows to stdin \
              (`my-generator | hotdata streams append <id>`)",
         ),

@@ -471,21 +471,11 @@ fn locate_or_exit(workspace_id: &str, database: Option<&str>, name: &str) -> ind
 
 fn show(workspace_id: &str, database: Option<&str>, name: &str, output: &str) {
     let loc = locate_or_exit(workspace_id, database, name);
-    match output {
-        "json" => println!(
-            "{}",
-            serde_json::to_string_pretty(&show_value(name, &loc)).unwrap()
-        ),
-        "yaml" => print!(
-            "{}",
-            serde_yaml::to_string(&show_value(name, &loc)).unwrap()
-        ),
-        _ => {
-            for line in show_lines(name, &loc) {
-                println!("{line}");
-            }
+    crate::output::render(output, &show_value(name, &loc), || {
+        for line in show_lines(name, &loc) {
+            println!("{line}");
         }
-    }
+    });
 }
 
 /// The `search` kind (`text` / `sorted` / `vector`) for an API index type.

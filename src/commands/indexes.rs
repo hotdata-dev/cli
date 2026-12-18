@@ -404,25 +404,20 @@ pub fn list(
     spinner.finish_and_clear();
     let (rows, multi_table) = result.unwrap_or_else(|e| e.exit());
 
-    match format {
-        "json" => println!("{}", serde_json::to_string_pretty(&rows).unwrap()),
-        "yaml" => print!("{}", serde_yaml::to_string(&rows).unwrap()),
-        "table" => {
-            if rows.is_empty() {
-                use crate::style::Stylize;
-                eprintln!("{}", "No indexes found.".dark_grey());
-            } else {
-                let table_rows: Vec<Vec<String>> =
-                    rows.iter().map(|r| list_row(r, multi_table)).collect();
-                crate::output::table::print(list_headers(multi_table), &table_rows);
-            }
-            if let Some(note) = active_builds.and_then(active_builds_note) {
-                use crate::style::Stylize;
-                eprintln!("{}", note.dark_grey());
-            }
+    crate::output::render(format, &rows, || {
+        if rows.is_empty() {
+            use crate::style::Stylize;
+            eprintln!("{}", "No indexes found.".dark_grey());
+        } else {
+            let table_rows: Vec<Vec<String>> =
+                rows.iter().map(|r| list_row(r, multi_table)).collect();
+            crate::output::table::print(list_headers(multi_table), &table_rows);
         }
-        _ => unreachable!(),
-    }
+        if let Some(note) = active_builds.and_then(active_builds_note) {
+            use crate::style::Stylize;
+            eprintln!("{}", note.dark_grey());
+        }
+    });
 }
 
 /// The note `search list` prints while index builds are still running, or

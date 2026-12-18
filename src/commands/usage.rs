@@ -41,40 +41,36 @@ pub fn usage(workspace_id: &str, since: Option<&str>, until: Option<&str>, forma
     spinner.finish_and_clear();
     let u: Usage = result.unwrap_or_else(|e| e.exit());
 
-    match format {
-        "json" => println!("{}", serde_json::to_string_pretty(&u).unwrap()),
-        "yaml" => print!("{}", serde_yaml::to_string(&u).unwrap()),
-        _ => {
-            let mut rows = vec![vec!["since".to_string(), u.since.clone()]];
-            if let Some(until) = &u.until {
-                rows.push(vec!["until".to_string(), until.clone()]);
-            }
-            rows.extend([
-                vec!["query_count".to_string(), u.query_count.to_string()],
-                vec![
-                    "bytes_scanned".to_string(),
-                    human_bytes(u.bytes_scanned.max(0) as u64),
-                ],
-                vec![
-                    "storage_bytes".to_string(),
-                    human_bytes(u.storage_bytes.max(0) as u64),
-                ],
-                vec![
-                    "storage_captured_at".to_string(),
-                    u.storage_captured_at
-                        .clone()
-                        .unwrap_or_else(|| "-".to_string()),
-                ],
-            ]);
-            if let Some(b) = u.ingest_bytes {
-                rows.push(vec![
-                    "ingest_bytes".to_string(),
-                    human_bytes(b.max(0) as u64),
-                ]);
-            }
-            crate::output::table::print(&["METRIC", "VALUE"], &rows);
+    crate::output::render(format, &u, || {
+        let mut rows = vec![vec!["since".to_string(), u.since.clone()]];
+        if let Some(until) = &u.until {
+            rows.push(vec!["until".to_string(), until.clone()]);
         }
-    }
+        rows.extend([
+            vec!["query_count".to_string(), u.query_count.to_string()],
+            vec![
+                "bytes_scanned".to_string(),
+                human_bytes(u.bytes_scanned.max(0) as u64),
+            ],
+            vec![
+                "storage_bytes".to_string(),
+                human_bytes(u.storage_bytes.max(0) as u64),
+            ],
+            vec![
+                "storage_captured_at".to_string(),
+                u.storage_captured_at
+                    .clone()
+                    .unwrap_or_else(|| "-".to_string()),
+            ],
+        ]);
+        if let Some(b) = u.ingest_bytes {
+            rows.push(vec![
+                "ingest_bytes".to_string(),
+                human_bytes(b.max(0) as u64),
+            ]);
+        }
+        crate::output::table::print(&["METRIC", "VALUE"], &rows);
+    });
 }
 
 #[cfg(test)]

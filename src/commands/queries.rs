@@ -232,46 +232,41 @@ pub fn list(
     let has_more = resp.has_more;
     let next_cursor = resp.next_cursor.flatten();
 
-    match format {
-        "json" => println!("{}", serde_json::to_string_pretty(&query_runs).unwrap()),
-        "yaml" => print!("{}", serde_yaml::to_string(&query_runs).unwrap()),
-        "table" => {
-            if query_runs.is_empty() {
-                eprintln!("{}", "No query runs found.".dark_grey());
-            } else {
-                let rows: Vec<Vec<String>> = query_runs
-                    .iter()
-                    .map(|r| {
-                        vec![
-                            r.id.clone(),
-                            crate::util::color_status(&r.status),
-                            crate::util::format_date(&r.created_at),
-                            r.execution_time_ms
-                                .map(|ms| ms.to_string())
-                                .unwrap_or_else(|| "-".to_string()),
-                            r.row_count
-                                .map(|n| n.to_string())
-                                .unwrap_or_else(|| "-".to_string()),
-                            r.result_id.as_deref().unwrap_or("-").to_string(),
-                            truncate_sql(&r.sql_text, 40),
-                        ]
-                    })
-                    .collect();
-                crate::output::table::print(
-                    &["ID", "STATUS", "CREATED", "MS", "ROWS", "RESULT_ID", "SQL"],
-                    &rows,
-                );
-            }
-            if has_more {
-                let next = next_cursor.as_deref().unwrap_or("");
-                eprintln!(
-                    "{}",
-                    format!("showing {count} results — use --cursor {next} for more").dark_grey()
-                );
-            }
+    crate::output::render(format, &query_runs, || {
+        if query_runs.is_empty() {
+            eprintln!("{}", "No query runs found.".dark_grey());
+        } else {
+            let rows: Vec<Vec<String>> = query_runs
+                .iter()
+                .map(|r| {
+                    vec![
+                        r.id.clone(),
+                        crate::util::color_status(&r.status),
+                        crate::util::format_date(&r.created_at),
+                        r.execution_time_ms
+                            .map(|ms| ms.to_string())
+                            .unwrap_or_else(|| "-".to_string()),
+                        r.row_count
+                            .map(|n| n.to_string())
+                            .unwrap_or_else(|| "-".to_string()),
+                        r.result_id.as_deref().unwrap_or("-").to_string(),
+                        truncate_sql(&r.sql_text, 40),
+                    ]
+                })
+                .collect();
+            crate::output::table::print(
+                &["ID", "STATUS", "CREATED", "MS", "ROWS", "RESULT_ID", "SQL"],
+                &rows,
+            );
         }
-        _ => unreachable!(),
-    }
+        if has_more {
+            let next = next_cursor.as_deref().unwrap_or("");
+            eprintln!(
+                "{}",
+                format!("showing {count} results — use --cursor {next} for more").dark_grey()
+            );
+        }
+    });
 }
 
 pub fn get(query_run_id: &str, workspace_id: &str, database: Option<&str>, format: &str) {
@@ -290,86 +285,81 @@ pub fn get(query_run_id: &str, workspace_id: &str, database: Option<&str>, forma
 }
 
 fn print_detail(r: &QueryRun, format: &str) {
-    match format {
-        "json" => println!("{}", serde_json::to_string_pretty(r).unwrap()),
-        "yaml" => print!("{}", serde_yaml::to_string(r).unwrap()),
-        "table" => {
-            let label = |l: &str| format!("{:<14}", l).dark_grey().to_string();
-            println!("{}{}", label("id:"), r.id);
-            println!(
-                "{}{}",
-                label("status:"),
-                crate::util::color_status(&r.status)
-            );
-            println!(
-                "{}{}",
-                label("created:"),
-                crate::util::format_date(&r.created_at)
-            );
-            if let Some(ref c) = r.completed_at {
-                println!("{}{}", label("completed:"), crate::util::format_date(c));
-            }
-            if let Some(ms) = r.execution_time_ms {
-                println!("{}{} ms", label("duration:"), ms);
-            }
-            if let Some(ms) = r.server_processing_ms {
-                println!("{}{} ms", label("server time:"), ms);
-            }
-            if let Some(n) = r.row_count {
-                println!("{}{}", label("rows:"), n);
-            }
-            if let Some(n) = r.rows_scanned {
-                println!("{}{}", label("rows scanned:"), n);
-            }
-            if let Some(n) = r.bytes_scanned {
-                println!("{}{}", label("bytes scanned:"), crate::util::human_bytes(n));
-            }
-            if let Some(ref usage) = r.rollup {
-                println!("{}{}", label("rollup:"), usage);
-            }
-            if let Some(ref id) = r.result_id {
-                println!("{}{}", label("result id:"), id);
-            }
-            if let Some(ref id) = r.database_id {
-                println!("{}{}", label("database id:"), id);
-            }
-            if let Some(ref id) = r.saved_query_id {
-                let version = r
-                    .saved_query_version
-                    .map(|v| format!(" (v{v})"))
-                    .unwrap_or_default();
-                println!("{}{}{}", label("saved query:"), id, version);
-            }
-            println!("{}{}", label("snapshot:"), r.snapshot_id);
-            println!("{}{}", label("sql hash:"), r.sql_hash);
-            if let Some(ref id) = r.trace_id {
-                println!("{}{}", label("trace:"), id);
-            }
-            if let Some(ref id) = r.user_public_id {
-                println!("{}{}", label("user:"), id);
-            }
-            if let Some(ref msg) = r.warning_message {
-                println!("{}{}", label("warning:"), msg.as_str().yellow());
-            }
-            if let Some(ref msg) = r.error_message {
-                println!("{}{}", label("error:"), msg.as_str().red());
-            }
-            println!();
-            println!("{}", "SQL:".dark_grey());
-            let formatted = sqlformat::format(
-                &r.sql_text,
-                &sqlformat::QueryParams::None,
-                &sqlformat::FormatOptions {
-                    indent: sqlformat::Indent::Spaces(2),
-                    uppercase: Some(true),
-                    lines_between_queries: 1,
-                    ..Default::default()
-                },
-            );
-            println!("{}", highlight_sql(&formatted));
+    crate::output::render(format, r, || {
+        let label = |l: &str| format!("{:<14}", l).dark_grey().to_string();
+        println!("{}{}", label("id:"), r.id);
+        println!(
+            "{}{}",
+            label("status:"),
+            crate::util::color_status(&r.status)
+        );
+        println!(
+            "{}{}",
+            label("created:"),
+            crate::util::format_date(&r.created_at)
+        );
+        if let Some(ref c) = r.completed_at {
+            println!("{}{}", label("completed:"), crate::util::format_date(c));
         }
-        _ => unreachable!(),
-    }
+        if let Some(ms) = r.execution_time_ms {
+            println!("{}{} ms", label("duration:"), ms);
+        }
+        if let Some(ms) = r.server_processing_ms {
+            println!("{}{} ms", label("server time:"), ms);
+        }
+        if let Some(n) = r.row_count {
+            println!("{}{}", label("rows:"), n);
+        }
+        if let Some(n) = r.rows_scanned {
+            println!("{}{}", label("rows scanned:"), n);
+        }
+        if let Some(n) = r.bytes_scanned {
+            println!("{}{}", label("bytes scanned:"), crate::util::human_bytes(n));
+        }
+        if let Some(ref usage) = r.rollup {
+            println!("{}{}", label("rollup:"), usage);
+        }
+        if let Some(ref id) = r.result_id {
+            println!("{}{}", label("result id:"), id);
+        }
+        if let Some(ref id) = r.database_id {
+            println!("{}{}", label("database id:"), id);
+        }
+        if let Some(ref id) = r.saved_query_id {
+            let version = r
+                .saved_query_version
+                .map(|v| format!(" (v{v})"))
+                .unwrap_or_default();
+            println!("{}{}{}", label("saved query:"), id, version);
+        }
+        println!("{}{}", label("snapshot:"), r.snapshot_id);
+        println!("{}{}", label("sql hash:"), r.sql_hash);
+        if let Some(ref id) = r.trace_id {
+            println!("{}{}", label("trace:"), id);
+        }
+        if let Some(ref id) = r.user_public_id {
+            println!("{}{}", label("user:"), id);
+        }
+        if let Some(ref msg) = r.warning_message {
+            println!("{}{}", label("warning:"), msg.as_str().yellow());
+        }
+        if let Some(ref msg) = r.error_message {
+            println!("{}{}", label("error:"), msg.as_str().red());
+        }
+        println!();
+        println!("{}", "SQL:".dark_grey());
+        let formatted = sqlformat::format(
+            &r.sql_text,
+            &sqlformat::QueryParams::None,
+            &sqlformat::FormatOptions {
+                indent: sqlformat::Indent::Spaces(2),
+                uppercase: Some(true),
+                lines_between_queries: 1,
+                ..Default::default()
+            },
+        );
+        println!("{}", highlight_sql(&formatted));
+    });
 }
 
 #[cfg(test)]

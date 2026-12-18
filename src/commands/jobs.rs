@@ -91,55 +91,50 @@ pub fn get(job_id: &str, workspace_id: &str, format: &str) {
     .unwrap_or_else(|e| e.exit())
     .into();
 
-    match format {
-        "json" => println!("{}", serde_json::to_string_pretty(&job).unwrap()),
-        "yaml" => print!("{}", serde_yaml::to_string(&job).unwrap()),
-        "table" => {
-            use crate::style::Stylize;
-            let label = |l: &str| format!("{:<12}", l).dark_grey().to_string();
-            let status_colored = match job.status.as_str() {
-                "succeeded" => job.status.green().to_string(),
-                "failed" => job.status.red().to_string(),
-                "running" | "pending" => job.status.yellow().to_string(),
-                "partially_succeeded" => job.status.dark_yellow().to_string(),
-                _ => job.status.clone(),
-            };
-            println!("{}{}", label("id:"), job.id);
-            println!("{}{}", label("type:"), job.job_type);
-            println!("{}{}", label("status:"), status_colored);
-            println!(
-                "{}{}",
-                label("attempts:"),
-                job.attempts.to_string().dark_cyan()
-            );
-            println!(
-                "{}{}",
-                label("created:"),
-                crate::util::format_date(&job.created_at)
-            );
-            println!(
-                "{}{}",
-                label("completed:"),
-                job.completed_at
-                    .as_deref()
-                    .map(crate::util::format_date)
-                    .unwrap_or_else(|| "-".dark_grey().to_string())
-            );
-            if let Some(err) = &job.error_message {
-                println!("{}{}", label("error:"), err.as_str().red());
-            }
-            if let Some(result) = &job.result
-                && !result.is_null()
-            {
-                println!(
-                    "{}{}",
-                    label("result:"),
-                    serde_json::to_string_pretty(result).unwrap()
-                );
-            }
+    crate::output::render(format, &job, || {
+        use crate::style::Stylize;
+        let label = |l: &str| format!("{:<12}", l).dark_grey().to_string();
+        let status_colored = match job.status.as_str() {
+            "succeeded" => job.status.as_str().green().to_string(),
+            "failed" => job.status.as_str().red().to_string(),
+            "running" | "pending" => job.status.as_str().yellow().to_string(),
+            "partially_succeeded" => job.status.as_str().dark_yellow().to_string(),
+            _ => job.status.clone(),
+        };
+        println!("{}{}", label("id:"), job.id);
+        println!("{}{}", label("type:"), job.job_type);
+        println!("{}{}", label("status:"), status_colored);
+        println!(
+            "{}{}",
+            label("attempts:"),
+            job.attempts.to_string().dark_cyan()
+        );
+        println!(
+            "{}{}",
+            label("created:"),
+            crate::util::format_date(&job.created_at)
+        );
+        println!(
+            "{}{}",
+            label("completed:"),
+            job.completed_at
+                .as_deref()
+                .map(crate::util::format_date)
+                .unwrap_or_else(|| "-".dark_grey().to_string())
+        );
+        if let Some(err) = &job.error_message {
+            println!("{}{}", label("error:"), err.as_str().red());
         }
-        _ => unreachable!(),
-    }
+        if let Some(result) = &job.result
+            && !result.is_null()
+        {
+            println!(
+                "{}{}",
+                label("result:"),
+                serde_json::to_string_pretty(result).unwrap()
+            );
+        }
+    });
 }
 
 fn fetch_jobs(
@@ -191,43 +186,38 @@ pub fn list(
         fetch_jobs(&api, job_type, status, limit, offset)
     };
 
-    match format {
-        "json" => println!("{}", serde_json::to_string_pretty(&jobs).unwrap()),
-        "yaml" => print!("{}", serde_yaml::to_string(&jobs).unwrap()),
-        "table" => {
-            if jobs.is_empty() {
-                use crate::style::Stylize;
-                let msg = if !all && status.is_none() {
-                    "No active jobs found."
-                } else {
-                    "No jobs found."
-                };
-                eprintln!("{}", msg.dark_grey());
+    crate::output::render(format, &jobs, || {
+        if jobs.is_empty() {
+            use crate::style::Stylize;
+            let msg = if !all && status.is_none() {
+                "No active jobs found."
             } else {
-                let rows: Vec<Vec<String>> = jobs
-                    .iter()
-                    .map(|j| {
-                        vec![
-                            j.id.clone(),
-                            j.job_type.clone(),
-                            j.status.clone(),
-                            j.attempts.to_string(),
-                            crate::util::format_date(&j.created_at),
-                            j.completed_at
-                                .as_deref()
-                                .map(crate::util::format_date)
-                                .unwrap_or_else(|| "-".to_string()),
-                        ]
-                    })
-                    .collect();
-                crate::output::table::print(
-                    &["ID", "TYPE", "STATUS", "ATTEMPTS", "CREATED", "COMPLETED"],
-                    &rows,
-                );
-            }
+                "No jobs found."
+            };
+            eprintln!("{}", msg.dark_grey());
+        } else {
+            let rows: Vec<Vec<String>> = jobs
+                .iter()
+                .map(|j| {
+                    vec![
+                        j.id.clone(),
+                        j.job_type.clone(),
+                        j.status.clone(),
+                        j.attempts.to_string(),
+                        crate::util::format_date(&j.created_at),
+                        j.completed_at
+                            .as_deref()
+                            .map(crate::util::format_date)
+                            .unwrap_or_else(|| "-".to_string()),
+                    ]
+                })
+                .collect();
+            crate::output::table::print(
+                &["ID", "TYPE", "STATUS", "ATTEMPTS", "CREATED", "COMPLETED"],
+                &rows,
+            );
         }
-        _ => unreachable!(),
-    }
+    });
 }
 
 #[cfg(test)]

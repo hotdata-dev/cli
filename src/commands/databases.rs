@@ -4,6 +4,64 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 /// Subcommands for `hotdata databases`.
+/// Where a load reads its rows from and how it applies them — shared by
+/// `databases load` and `databases tables load`, flattened last into each so
+/// their `--help` keeps the same order.
+#[derive(clap::Args)]
+pub struct LoadSourceArgs {
+    /// Path to a local file to upload and load (csv, json, or parquet)
+    #[arg(long, conflicts_with_all = ["upload_id", "url", "result_id"])]
+    pub file: Option<String>,
+
+    /// URL of a remote file to download and load (csv, json, or parquet)
+    #[arg(long, conflicts_with_all = ["file", "upload_id", "result_id"])]
+    pub url: Option<String>,
+
+    /// Use a previously staged upload ID from `POST /v1/uploads` instead of uploading
+    #[arg(long, conflicts_with_all = ["file", "url", "result_id"])]
+    pub upload_id: Option<String>,
+
+    /// Load a saved query result by id (e.g. `--result-id rslt…`, from
+    /// `hotdata databases results` or a query's `[result-id: …]` footer) instead of a
+    /// file. The result must belong to the target database — the one it was
+    /// queried in.
+    #[arg(long, conflicts_with_all = ["file", "url", "upload_id"])]
+    pub result_id: Option<String>,
+
+    /// Append rows to the table instead of replacing it (default: replace).
+    /// Shorthand for `--mode append`.
+    #[arg(long, conflicts_with = "mode")]
+    pub append: bool,
+
+    /// How the upload is applied to the table (default: replace).
+    /// `delete`, `update`, and `upsert` match existing rows by the table's
+    /// key — declare one with `databases tables add --key`, or name it here
+    /// with `--key`.
+    #[arg(long, value_parser = ["replace", "append", "delete", "update", "upsert"])]
+    pub mode: Option<String>,
+
+    /// Format of the uploaded file: csv, json, or parquet. Detected from
+    /// the file's extension when omitted; pass it when the extension is
+    /// absent or misleading. json reads an array of objects, a
+    /// pretty-printed document, or one object per line. Not valid with
+    /// `--result-id`, which is always parquet.
+    #[arg(long, value_parser = ["csv", "json", "parquet"], conflicts_with = "result_id")]
+    pub format: Option<String>,
+
+    /// Key column for a `delete`/`update`/`upsert` load, repeatable for a
+    /// composite key (`--key tenant --key id`). Defaults to the key the
+    /// table was declared with.
+    #[arg(long = "key")]
+    pub key: Vec<String>,
+
+    /// Seconds to keep retrying while another load holds the table
+    /// (default 60; 0 fails immediately). Concurrent loads into one table
+    /// are serialised server-side, and a busy table answers 409
+    /// `RESOURCE_LOCKED` with a `Retry-After` the CLI honours.
+    #[arg(long = "retry-timeout", default_value = "60")]
+    pub retry_timeout: u64,
+}
+
 #[derive(clap::Subcommand)]
 pub enum DatabasesCommands {
     /// List instant databases in the workspace
@@ -221,57 +279,8 @@ pub enum DatabasesCommands {
         #[arg(long)]
         table: String,
 
-        /// Path to a local file to upload and load (csv, json, or parquet)
-        #[arg(long, conflicts_with_all = ["upload_id", "url", "result_id"])]
-        file: Option<String>,
-
-        /// URL of a remote file to download and load (csv, json, or parquet)
-        #[arg(long, conflicts_with_all = ["file", "upload_id", "result_id"])]
-        url: Option<String>,
-
-        /// Use a previously staged upload ID from `POST /v1/uploads` instead of uploading
-        #[arg(long, conflicts_with_all = ["file", "url", "result_id"])]
-        upload_id: Option<String>,
-
-        /// Load a saved query result by id (e.g. `--result-id rslt…`, from
-        /// `hotdata databases results` or a query's `[result-id: …]` footer) instead of a
-        /// file. The result must belong to the target database — the one it was
-        /// queried in.
-        #[arg(long, conflicts_with_all = ["file", "url", "upload_id"])]
-        result_id: Option<String>,
-
-        /// Append rows to the table instead of replacing it (default: replace).
-        /// Shorthand for `--mode append`.
-        #[arg(long, conflicts_with = "mode")]
-        append: bool,
-
-        /// How the upload is applied to the table (default: replace).
-        /// `delete`, `update`, and `upsert` match existing rows by the table's
-        /// key — declare one with `databases tables add --key`, or name it here
-        /// with `--key`.
-        #[arg(long, value_parser = ["replace", "append", "delete", "update", "upsert"])]
-        mode: Option<String>,
-
-        /// Format of the uploaded file: csv, json, or parquet. Detected from
-        /// the file's extension when omitted; pass it when the extension is
-        /// absent or misleading. json reads an array of objects, a
-        /// pretty-printed document, or one object per line. Not valid with
-        /// `--result-id`, which is always parquet.
-        #[arg(long, value_parser = ["csv", "json", "parquet"], conflicts_with = "result_id")]
-        format: Option<String>,
-
-        /// Key column for a `delete`/`update`/`upsert` load, repeatable for a
-        /// composite key (`--key tenant --key id`). Defaults to the key the
-        /// table was declared with.
-        #[arg(long = "key")]
-        key: Vec<String>,
-
-        /// Seconds to keep retrying while another load holds the table
-        /// (default 60; 0 fails immediately). Concurrent loads into one table
-        /// are serialised server-side, and a busy table answers 409
-        /// `RESOURCE_LOCKED` with a `Retry-After` the CLI honours.
-        #[arg(long = "retry-timeout", default_value = "60")]
-        retry_timeout: u64,
+        #[command(flatten)]
+        source: LoadSourceArgs,
     },
 
     /// Manage tables inside an instant database
@@ -480,57 +489,8 @@ pub enum DatabaseTablesCommands {
         #[arg(long, default_value = "public")]
         schema: String,
 
-        /// Path to a local file to upload and load (csv, json, or parquet)
-        #[arg(long, conflicts_with_all = ["upload_id", "url", "result_id"])]
-        file: Option<String>,
-
-        /// URL of a remote file to download and load (csv, json, or parquet)
-        #[arg(long, conflicts_with_all = ["file", "upload_id", "result_id"])]
-        url: Option<String>,
-
-        /// Use a previously staged upload ID from `POST /v1/uploads` instead of uploading
-        #[arg(long, conflicts_with_all = ["file", "url", "result_id"])]
-        upload_id: Option<String>,
-
-        /// Load a saved query result by id (e.g. `--result-id rslt…`, from
-        /// `hotdata databases results` or a query's `[result-id: …]` footer) instead of a
-        /// file. The result must belong to the target database — the one it was
-        /// queried in.
-        #[arg(long, conflicts_with_all = ["file", "url", "upload_id"])]
-        result_id: Option<String>,
-
-        /// Append rows to the table instead of replacing it (default: replace).
-        /// Shorthand for `--mode append`.
-        #[arg(long, conflicts_with = "mode")]
-        append: bool,
-
-        /// How the upload is applied to the table (default: replace).
-        /// `delete`, `update`, and `upsert` match existing rows by the table's
-        /// key — declare one with `databases tables add --key`, or name it here
-        /// with `--key`.
-        #[arg(long, value_parser = ["replace", "append", "delete", "update", "upsert"])]
-        mode: Option<String>,
-
-        /// Format of the uploaded file: csv, json, or parquet. Detected from
-        /// the file's extension when omitted; pass it when the extension is
-        /// absent or misleading. json reads an array of objects, a
-        /// pretty-printed document, or one object per line. Not valid with
-        /// `--result-id`, which is always parquet.
-        #[arg(long, value_parser = ["csv", "json", "parquet"], conflicts_with = "result_id")]
-        format: Option<String>,
-
-        /// Key column for a `delete`/`update`/`upsert` load, repeatable for a
-        /// composite key (`--key tenant --key id`). Defaults to the key the
-        /// table was declared with.
-        #[arg(long = "key")]
-        key: Vec<String>,
-
-        /// Seconds to keep retrying while another load holds the table
-        /// (default 60; 0 fails immediately). Concurrent loads into one table
-        /// are serialised server-side, and a busy table answers 409
-        /// `RESOURCE_LOCKED` with a `Retry-After` the CLI honours.
-        #[arg(long = "retry-timeout", default_value = "60")]
-        retry_timeout: u64,
+        #[command(flatten)]
+        source: LoadSourceArgs,
     },
 
     /// Delete a table from an instant database
@@ -917,6 +877,19 @@ pub fn resolve_database_flag(api: &Api, key: &str) -> String {
     resolve_database_preferring_active(api, key).id
 }
 
+/// The database a command addresses: `--database`, else the current one
+/// (`HOTDATA_DATABASE`, or the one set with `databases use`). Exits when
+/// there is neither.
+pub fn resolve_database_or_current(api: &Api, flag: Option<&str>) -> String {
+    match flag.or(api.database_id()) {
+        Some(key) => resolve_database_flag(api, key),
+        None => crate::output::fail(
+            "no database: pass --database <id>, or set a current database with \
+             `hotdata databases use <id>`",
+        ),
+    }
+}
+
 fn schema_name(schema: Option<&str>) -> &str {
     schema.unwrap_or(DEFAULT_SCHEMA)
 }
@@ -1220,38 +1193,34 @@ pub fn add_table(
         "partition_by": partition_by,
         "layout": layout.unwrap_or("analytical"),
     });
-    match output {
-        "json" => println!("{}", serde_json::to_string_pretty(&declared).unwrap()),
-        "yaml" => print!("{}", serde_yaml::to_string(&declared).unwrap()),
-        _ => {
-            println!("{}", format!("Declared {catalog}.{schema}.{table}").green());
-            if key.is_empty() {
-                println!(
-                    "{}",
-                    "no key — loads with replace and append only. A key is fixed at \
-                     declaration and cannot be added later, so declare the next \
-                     table with --key if you need delete/update/upsert on it."
-                        .dark_grey()
-                );
-            } else {
-                println!("key:     {}", key.join(", "));
-            }
-            if !key_determines.is_empty() {
-                println!("determined by key: {}", key_determines.join(", "));
-            }
-            // Sort and partition are fixed once the table exists, so echo what
-            // the server accepted — there is no second chance to check.
-            if !sorted_by.is_empty() {
-                println!("sorted:  {}", describe_sort_keys(&sorted_by));
-            }
-            if !partition_by.is_empty() {
-                println!("parts:   {}", describe_partition_keys(&partition_by));
-            }
-            if let Some(layout) = layout {
-                println!("layout:  {layout}");
-            }
+    crate::output::render(output, &declared, || {
+        println!("{}", format!("Declared {catalog}.{schema}.{table}").green());
+        if key.is_empty() {
+            println!(
+                "{}",
+                "no key — loads with replace and append only. A key is fixed at \
+                 declaration and cannot be added later, so declare the next \
+                 table with --key if you need delete/update/upsert on it."
+                    .dark_grey()
+            );
+        } else {
+            println!("key:     {}", key.join(", "));
         }
-    }
+        if !key_determines.is_empty() {
+            println!("determined by key: {}", key_determines.join(", "));
+        }
+        // Sort and partition are fixed once the table exists, so echo what
+        // the server accepted — there is no second chance to check.
+        if !sorted_by.is_empty() {
+            println!("sorted:  {}", describe_sort_keys(&sorted_by));
+        }
+        if !partition_by.is_empty() {
+            println!("parts:   {}", describe_partition_keys(&partition_by));
+        }
+        if let Some(layout) = layout {
+            println!("layout:  {layout}");
+        }
+    });
 }
 
 /// Render sort keys for the table output, e.g. `created_at desc, id`.
@@ -1901,46 +1870,41 @@ pub fn list(workspace_id: &str, format: &str, limit: Option<u32>, cursor: Option
         .map(DatabaseSummary::from)
         .collect();
 
-    match format {
-        "json" => println!("{}", serde_json::to_string_pretty(&databases).unwrap()),
-        "yaml" => print!("{}", serde_yaml::to_string(&databases).unwrap()),
-        "table" => {
-            if databases.is_empty() {
-                use crate::style::Stylize;
-                eprintln!("{}", "No databases found.".dark_grey());
-                eprintln!(
-                    "{}",
-                    "Create one with: hotdata databases create --catalog <alias>".dark_grey()
-                );
-            } else {
-                let current = crate::config::load_current_database(
-                    &crate::config::active_profile_key(),
-                    workspace_id,
-                );
-                let rows: Vec<Vec<String>> = databases
-                    .iter()
-                    .map(|d| {
-                        let marker = if current.as_deref() == Some(d.id.as_str()) {
-                            "*"
-                        } else {
-                            ""
-                        };
-                        vec![
-                            marker.to_string(),
-                            d.id.clone(),
-                            d.name.as_deref().unwrap_or("-").to_string(),
-                            d.created_at
-                                .as_deref()
-                                .map(crate::util::format_date)
-                                .unwrap_or_else(|| "-".to_string()),
-                        ]
-                    })
-                    .collect();
-                crate::output::table::print(&["CURRENT", "ID", "NAME", "CREATED"], &rows);
-            }
+    crate::output::render(format, &databases, || {
+        if databases.is_empty() {
+            use crate::style::Stylize;
+            eprintln!("{}", "No databases found.".dark_grey());
+            eprintln!(
+                "{}",
+                "Create one with: hotdata databases create --catalog <alias>".dark_grey()
+            );
+        } else {
+            let current = crate::config::load_current_database(
+                &crate::config::active_profile_key(),
+                workspace_id,
+            );
+            let rows: Vec<Vec<String>> = databases
+                .iter()
+                .map(|d| {
+                    let marker = if current.as_deref() == Some(d.id.as_str()) {
+                        "*"
+                    } else {
+                        ""
+                    };
+                    vec![
+                        marker.to_string(),
+                        d.id.clone(),
+                        d.name.as_deref().unwrap_or("-").to_string(),
+                        d.created_at
+                            .as_deref()
+                            .map(crate::util::format_date)
+                            .unwrap_or_else(|| "-".to_string()),
+                    ]
+                })
+                .collect();
+            crate::output::table::print(&["CURRENT", "ID", "NAME", "CREATED"], &rows);
         }
-        _ => unreachable!(),
-    }
+    });
 
     if has_more {
         use crate::style::Stylize;
@@ -1986,90 +1950,75 @@ pub fn count(workspace_id: &str, format: &str) {
     let api = Api::new(Some(workspace_id));
     let count = count_databases(&api).unwrap_or_else(|e| e.exit());
 
-    match format {
-        "json" => println!(
-            "{}",
-            serde_json::to_string_pretty(&DatabaseCount { count }).unwrap()
-        ),
-        "yaml" => print!(
-            "{}",
-            serde_yaml::to_string(&DatabaseCount { count }).unwrap()
-        ),
-        // Bare integer, nothing else, so $(hotdata databases count) is directly
-        // usable in scripts. Zero is the answer for an empty workspace — no
-        // "No databases found." hint like `list` has.
-        "table" => println!("{count}"),
-        _ => unreachable!(),
-    }
+    // Table output is the bare integer, nothing else, so
+    // $(hotdata databases count) is directly usable in scripts. Zero is the
+    // answer for an empty workspace — no "No databases found." hint like
+    // `list` has.
+    crate::output::render(format, &DatabaseCount { count }, || println!("{count}"));
 }
 
 pub fn get(workspace_id: &str, id_or_name: &str, format: &str) {
     let api = Api::new(Some(workspace_id));
     let db = resolve_database(&api, id_or_name);
 
-    match format {
-        "json" => println!("{}", serde_json::to_string_pretty(&db).unwrap()),
-        "yaml" => print!("{}", serde_yaml::to_string(&db).unwrap()),
-        "table" => {
-            use crate::style::Stylize;
-            let label = |l: &str| format!("{:<24}", l).dark_grey().to_string();
-            println!("{}{}", label("id:"), db.id.clone().dark_cyan());
-            if let Some(n) = &db.name {
-                println!("{}{}", label("name:"), n.clone().cyan());
-            }
-            if let Some(c) = &db.default_catalog {
-                println!("{}{}", label("catalog:"), c.clone().cyan());
-            }
-            if let Some(ts) = &db.created_at {
+    crate::output::render(format, &db, || {
+        use crate::style::Stylize;
+        let label = |l: &str| format!("{:<24}", l).dark_grey().to_string();
+        println!("{}{}", label("id:"), db.id.clone().dark_cyan());
+        if let Some(n) = &db.name {
+            println!("{}{}", label("name:"), n.clone().cyan());
+        }
+        if let Some(c) = &db.default_catalog {
+            println!("{}{}", label("catalog:"), c.clone().cyan());
+        }
+        if let Some(ts) = &db.created_at {
+            println!(
+                "{}{}",
+                label("created_at:"),
+                crate::util::format_date(ts).dark_grey()
+            );
+        }
+        println!(
+            "{}{}",
+            label("catalog id:"),
+            db.default_connection_id.clone().dark_cyan()
+        );
+        if let Some(f) = &db.forked_from {
+            println!("{}{}", label("forked_from:"), forked_from_row(f));
+            if let Some(d) = &f.description {
                 println!(
                     "{}{}",
-                    label("created_at:"),
-                    crate::util::format_date(ts).dark_grey()
+                    label("fork description:"),
+                    indent_continuation(d, 24)
                 );
             }
-            println!(
-                "{}{}",
-                label("catalog id:"),
-                db.default_connection_id.clone().dark_cyan()
-            );
-            if let Some(f) = &db.forked_from {
-                println!("{}{}", label("forked_from:"), forked_from_row(f));
-                if let Some(d) = &f.description {
-                    println!(
-                        "{}{}",
-                        label("fork description:"),
-                        indent_continuation(d, 24)
-                    );
-                }
-            }
-            let catalog = db
-                .default_catalog
-                .as_deref()
-                .or(db.name.as_deref())
-                .unwrap_or("default");
-            println!(
-                "{}{}",
-                label("sql_prefix:"),
-                format!("{catalog}.{{schema}}.{{table}}").green()
-            );
-            if !db.attachments.is_empty() {
-                println!("{}({})", label("attached databases:"), db.attachments.len());
-                for a in &db.attachments {
-                    let alias = a
-                        .alias
-                        .as_deref()
-                        .map(|al| format!(" as {al}"))
-                        .unwrap_or_default();
-                    println!(
-                        "  {}{}",
-                        a.connection_id.clone().dark_cyan(),
-                        alias.dark_grey()
-                    );
-                }
+        }
+        let catalog = db
+            .default_catalog
+            .as_deref()
+            .or(db.name.as_deref())
+            .unwrap_or("default");
+        println!(
+            "{}{}",
+            label("sql_prefix:"),
+            format!("{catalog}.{{schema}}.{{table}}").green()
+        );
+        if !db.attachments.is_empty() {
+            println!("{}({})", label("attached databases:"), db.attachments.len());
+            for a in &db.attachments {
+                let alias = a
+                    .alias
+                    .as_deref()
+                    .map(|al| format!(" as {al}"))
+                    .unwrap_or_default();
+                println!(
+                    "  {}{}",
+                    a.connection_id.clone().dark_cyan(),
+                    alias.dark_grey()
+                );
             }
         }
-        _ => unreachable!(),
-    }
+    });
 }
 
 /// Attach another instant database's catalog to this one, so its live tables
@@ -2274,59 +2223,54 @@ pub fn create(
         created: if if_not_exists { Some(created) } else { None },
     };
 
-    match format {
-        "json" => println!("{}", serde_json::to_string_pretty(&result).unwrap()),
-        "yaml" => print!("{}", serde_yaml::to_string(&result).unwrap()),
-        "table" => {
-            if created {
-                println!("{}", "Database created".green());
-            } else {
-                println!("{}", "Database already exists".green());
-            }
-            if let Some(n) = &result.name {
-                println!("name:        {}", n.clone().cyan());
-            }
-            if let Some(c) = &result.default_catalog {
-                println!("catalog:     {}", c.clone().cyan());
-            }
-            println!("id:          {}", result.id);
-            if let Some(exp) = &result.expires_at {
-                println!("expires_at:  {exp}");
-            }
-            if !attached.is_empty() {
-                println!("attached:    {}", attached.join(", ").cyan());
-            }
-            println!(
-                "time:        {}",
-                crate::util::format_elapsed(started.elapsed())
-            );
-            println!();
-            let catalog = result
-                .default_catalog
-                .as_deref()
-                .or(result.name.as_deref())
-                .unwrap_or("default");
-            println!(
-                "{}",
-                format!(
-                    concat!(
-                        "Make it the current database (create does not switch):\n",
-                        "  hotdata databases use {1}\n",
-                        "\nLoad a table (csv, json, or parquet):\n",
-                        "  hotdata databases load --catalog {0} --table <table> --file <path>\n",
-                        "  hotdata databases load --catalog {0} --table <table> --url <url>\n",
-                        "\nQuery with:\n",
-                        "  hotdata query -d {1} \"SELECT * FROM {0}.public.<table> LIMIT 10\"\n",
-                        "\n  Tip: column names are case-sensitive — wrap uppercase names in double quotes",
-                    ),
-                    catalog,
-                    result.id
-                )
-                .dark_grey()
-            );
+    crate::output::render(format, &result, || {
+        if created {
+            println!("{}", "Database created".green());
+        } else {
+            println!("{}", "Database already exists".green());
         }
-        _ => unreachable!(),
-    }
+        if let Some(n) = &result.name {
+            println!("name:        {}", n.clone().cyan());
+        }
+        if let Some(c) = &result.default_catalog {
+            println!("catalog:     {}", c.clone().cyan());
+        }
+        println!("id:          {}", result.id);
+        if let Some(exp) = &result.expires_at {
+            println!("expires_at:  {exp}");
+        }
+        if !attached.is_empty() {
+            println!("attached:    {}", attached.join(", ").cyan());
+        }
+        println!(
+            "time:        {}",
+            crate::util::format_elapsed(started.elapsed())
+        );
+        println!();
+        let catalog = result
+            .default_catalog
+            .as_deref()
+            .or(result.name.as_deref())
+            .unwrap_or("default");
+        println!(
+            "{}",
+            format!(
+                concat!(
+                    "Make it the current database (create does not switch):\n",
+                    "  hotdata databases use {1}\n",
+                    "\nLoad a table (csv, json, or parquet):\n",
+                    "  hotdata databases load --catalog {0} --table <table> --file <path>\n",
+                    "  hotdata databases load --catalog {0} --table <table> --url <url>\n",
+                    "\nQuery with:\n",
+                    "  hotdata query -d {1} \"SELECT * FROM {0}.public.<table> LIMIT 10\"\n",
+                    "\n  Tip: column names are case-sensitive — wrap uppercase names in double quotes",
+                ),
+                catalog,
+                result.id
+            )
+            .dark_grey()
+        );
+    });
 }
 
 /// Print a fork failure and exit. Preserves the server's message verbatim and,
@@ -2402,68 +2346,62 @@ pub fn fork(
         created: None,
     };
 
-    match format {
-        "json" => println!("{}", serde_json::to_string_pretty(&result).unwrap()),
-        "yaml" => print!("{}", serde_yaml::to_string(&result).unwrap()),
-        "table" => {
-            println!("{}", "Database forked".green());
-            if let Some(n) = &result.name {
-                println!("name:        {}", n.clone().cyan());
-            }
-            if let Some(c) = &result.default_catalog {
-                println!("catalog:     {}", c.clone().cyan());
-            }
-            println!("id:          {}", result.id);
-            // Prefer the server's provenance record (it carries the copied
-            // snapshot); the resolved source id is the fallback for servers
-            // that predate lineage.
-            match &result.forked_from {
-                Some(f) => println!("forked_from: {}", forked_from_row(f)),
-                None => println!("forked_from: {}", db.id),
-            }
-            if let Some(d) = result
-                .forked_from
-                .as_ref()
-                .and_then(|f| f.description.as_deref())
-            {
-                println!("description: {}", indent_continuation(d, 13));
-            }
-            // Always printed, "never" included: with --expires-at omitted a
-            // still-future expiry on the source is silently inherited.
-            println!(
-                "expires_at:  {}",
-                result.expires_at.as_deref().unwrap_or("never")
-            );
-            println!(
-                "time:        {}",
-                crate::util::format_elapsed(started.elapsed())
-            );
-            println!();
-            let catalog = result
-                .default_catalog
-                .as_deref()
-                .or(result.name.as_deref())
-                .unwrap_or("default");
-            println!(
-                "{}",
-                format!(
-                    concat!(
-                        "The source is unchanged, and your current database did not change.\n",
-                        "It answers to the same catalog alias as its source inside its own scope.\n",
-                        "Indexes are not carried over — recreate them on the fork if needed.\n",
-                        "\nSwitch to the fork:\n",
-                        "  hotdata databases use {1}\n",
-                        "\nOr query it once without switching:\n",
-                        "  hotdata query -d {1} \"SELECT * FROM {0}.public.<table> LIMIT 10\"",
-                    ),
-                    catalog,
-                    result.id
-                )
-                .dark_grey()
-            );
+    crate::output::render(format, &result, || {
+        println!("{}", "Database forked".green());
+        if let Some(n) = &result.name {
+            println!("name:        {}", n.clone().cyan());
         }
-        _ => unreachable!(),
-    }
+        if let Some(c) = &result.default_catalog {
+            println!("catalog:     {}", c.clone().cyan());
+        }
+        println!("id:          {}", result.id);
+        // Prefer the server's provenance record (it carries the copied
+        // snapshot); the resolved source id is the fallback for servers
+        // that predate lineage.
+        match &result.forked_from {
+            Some(f) => println!("forked_from: {}", forked_from_row(f)),
+            None => println!("forked_from: {}", db.id),
+        }
+        if let Some(d) = result
+            .forked_from
+            .as_ref()
+            .and_then(|f| f.description.as_deref())
+        {
+            println!("description: {}", indent_continuation(d, 13));
+        }
+        // Always printed, "never" included: with --expires-at omitted a
+        // still-future expiry on the source is silently inherited.
+        println!(
+            "expires_at:  {}",
+            result.expires_at.as_deref().unwrap_or("never")
+        );
+        println!(
+            "time:        {}",
+            crate::util::format_elapsed(started.elapsed())
+        );
+        println!();
+        let catalog = result
+            .default_catalog
+            .as_deref()
+            .or(result.name.as_deref())
+            .unwrap_or("default");
+        println!(
+            "{}",
+            format!(
+                concat!(
+                    "The source is unchanged, and your current database did not change.\n",
+                    "It answers to the same catalog alias as its source inside its own scope.\n",
+                    "Indexes are not carried over — recreate them on the fork if needed.\n",
+                    "\nSwitch to the fork:\n",
+                    "  hotdata databases use {1}\n",
+                    "\nOr query it once without switching:\n",
+                    "  hotdata query -d {1} \"SELECT * FROM {0}.public.<table> LIMIT 10\"",
+                ),
+                catalog, result.id
+            )
+            .dark_grey()
+        );
+    });
 }
 
 /// One generation in a lineage response — an ancestor up the fork chain, or a
@@ -2651,16 +2589,11 @@ pub fn lineage(workspace_id: &str, database: Option<&str>, forks_limit: Option<u
             t.database_id
         );
     }
-    match format {
-        "json" => println!("{}", serde_json::to_string_pretty(&t).unwrap()),
-        "yaml" => print!("{}", serde_yaml::to_string(&t).unwrap()),
-        "table" => {
-            let mut out = String::new();
-            render_lineage_tree(&t.tree, "", "", true, &t.database_id, &t.root_id, &mut out);
-            print!("{out}");
-        }
-        _ => unreachable!(),
-    }
+    crate::output::render(format, &t, || {
+        let mut out = String::new();
+        render_lineage_tree(&t.tree, "", "", true, &t.database_id, &t.root_id, &mut out);
+        print!("{out}");
+    });
 }
 
 /// One database in the lineage walk: its lineage entry plus the forks found
@@ -3073,32 +3006,27 @@ pub fn tables_list(
 
     let rows = table_rows(catalog, tables);
 
-    match format {
-        "json" => println!("{}", serde_json::to_string_pretty(&rows).unwrap()),
-        "yaml" => print!("{}", serde_yaml::to_string(&rows).unwrap()),
-        "table" => {
-            if rows.is_empty() {
-                use crate::style::Stylize;
-                eprintln!("{}", "No tables found.".dark_grey());
-            } else {
-                let table_rows: Vec<Vec<String>> = rows
-                    .iter()
-                    .map(|r| {
-                        vec![
-                            r.full_name.clone(),
-                            r.synced.to_string(),
-                            r.last_sync
-                                .as_deref()
-                                .map(crate::util::format_date)
-                                .unwrap_or_else(|| "-".to_string()),
-                        ]
-                    })
-                    .collect();
-                crate::output::table::print(&["TABLE", "SYNCED", "LAST_SYNC"], &table_rows);
-            }
+    crate::output::render(format, &rows, || {
+        if rows.is_empty() {
+            use crate::style::Stylize;
+            eprintln!("{}", "No tables found.".dark_grey());
+        } else {
+            let table_rows: Vec<Vec<String>> = rows
+                .iter()
+                .map(|r| {
+                    vec![
+                        r.full_name.clone(),
+                        r.synced.to_string(),
+                        r.last_sync
+                            .as_deref()
+                            .map(crate::util::format_date)
+                            .unwrap_or_else(|| "-".to_string()),
+                    ]
+                })
+                .collect();
+            crate::output::table::print(&["TABLE", "SYNCED", "LAST_SYNC"], &table_rows);
         }
-        _ => unreachable!(),
-    }
+    });
     if has_more {
         use crate::style::Stylize;
         eprintln!(
@@ -3112,22 +3040,22 @@ pub fn tables_list(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn tables_load(
     workspace_id: &str,
     database: Option<&str>,
     table: &str,
     schema: Option<&str>,
-    file: Option<&str>,
-    url: Option<&str>,
-    upload_id: Option<&str>,
-    result_id: Option<&str>,
-    append: bool,
-    mode: Option<&str>,
-    format: Option<&str>,
-    key: &[String],
-    retry_timeout_secs: u64,
+    source: &LoadSourceArgs,
 ) {
+    let file = source.file.as_deref();
+    let url = source.url.as_deref();
+    let upload_id = source.upload_id.as_deref();
+    let result_id = source.result_id.as_deref();
+    let append = source.append;
+    let mode = source.mode.as_deref();
+    let format = source.format.as_deref();
+    let key: &[String] = &source.key;
+    let retry_timeout_secs = source.retry_timeout;
     use crate::style::Stylize;
 
     // `--append` predates `--mode` and stays supported; clap keeps them mutually

@@ -9,8 +9,10 @@
 //! status or measure kind a newer server adds is displayed instead of failing
 //! a closed enum — which would take `list` and the build wait down with it.
 
-use crate::client::sdk::{Api, ApiError};
+use crate::client::sdk::{self, Api, ApiError};
 use crate::commands::databases;
+use crate::output;
+use crate::util::{self, format_duration};
 use reqwest::{Method, StatusCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -264,17 +266,6 @@ fn parse_duration(input: &str) -> Result<u64, String> {
     }
 }
 
-/// Seconds as the largest unit that divides them exactly: `3600` is `1h`,
-/// `5400` is `90m`. The inverse of [`parse_duration`].
-fn format_duration(secs: u64) -> String {
-    for (per_unit, suffix) in [(86_400, 'd'), (3600, 'h'), (60, 'm')] {
-        if secs != 0 && secs.is_multiple_of(per_unit) {
-            return format!("{}{suffix}", secs / per_unit);
-        }
-    }
-    format!("{secs}s")
-}
-
 // --- measures ----------------------------------------------------------------
 
 /// The measure kinds the API accepts.
@@ -403,38 +394,20 @@ fn list_filter(
     }
 }
 
-fn exit_with(message: &str) -> ! {
-    use crate::style::Stylize;
-    eprintln!("{}", format!("error: {message}").red());
-    std::process::exit(1);
-}
-
-/// The database a command addresses: `--database`, else the current one
-/// (`HOTDATA_DATABASE`, or the one set with `databases use`).
-fn database_id(api: &Api, flag: Option<&str>) -> String {
-    match flag.or(api.database_id()) {
-        Some(key) => databases::resolve_database_flag(api, key),
-        None => exit_with(
-            "no database: pass --database <id>, or set a current database with \
-             `hotdata databases use <id>`",
-        ),
-    }
-}
-
 /// Resolve a table argument to (database id, schema, table).
 fn resolve_table(api: &Api, table: &str, database: Option<&str>) -> (String, String, String) {
-    let (catalog, schema, tbl) = split_table(table).unwrap_or_else(|e| exit_with(&e));
+    let (catalog, schema, tbl) = split_table(table).unwrap_or_else(|e| output::fail(&e));
     let db = match (catalog, database) {
-        (Some(_), Some(_)) => exit_with(
+        (Some(_), Some(_)) => output::fail(
             "--database takes a 'schema.table' table; drop the catalog from the table, or \
              drop --database",
         ),
         (Some(catalog), None) => {
             databases::try_resolve_database_preferring_active(api, catalog)
-                .unwrap_or_else(|e| exit_with(&e))
+                .unwrap_or_else(|e| output::fail(&e))
                 .id
         }
-        (None, flag) => database_id(api, flag),
+        (None, flag) => databases::resolve_database_or_current(api, flag),
     };
     (db, schema.to_string(), tbl.to_string())
 }
@@ -442,16 +415,7 @@ fn resolve_table(api: &Api, table: &str, database: Option<&str>) -> (String, Str
 /// A rollup id as a path segment. Ids are opaque tokens from `rollups list`;
 /// anything else (a table name, say) is refused here rather than sent.
 fn checked_id(id: &str) -> &str {
-    if id.is_empty()
-        || !id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-    {
-        exit_with(&format!(
-            "'{id}' is not a rollup id; list ids with `hotdata rollups list`"
-        ));
-    }
-    id
+    util::checked_id(id, "rollup id", "list ids with `hotdata rollups list`")
 }
 
 // --- the API -----------------------------------------------------------------
@@ -467,30 +431,8 @@ fn rollup_path(database_id: &str, id: &str) -> String {
     format!("/databases/{database_id}/rollups/{id}")
 }
 
-fn parse_json(body: &str) -> Result<Value, ApiError> {
-    serde_json::from_str(body)
-        .map_err(|e| ApiError::Transport(format!("error parsing response: {e}")))
-}
-
-/// Send one request; a non-success status is an error carrying the server's
-/// body.
-fn send(
-    api: &Api,
-    method: Method,
-    path: &str,
-    query: &[(&str, String)],
-    body: Option<&Value>,
-) -> Result<String, ApiError> {
-    let (status, _, text) = api.send_raw(method, path, query, body, None)?;
-    if status.is_success() {
-        Ok(text)
-    } else {
-        Err(ApiError::Status { status, body: text })
-    }
-}
-
-/// [`send`] for the calls that write to the table's rollups: declaring one,
-/// rebuilding one and setting the window all wait their turn behind a load
+/// [`Api::send_checked`] for the calls that write to the table's rollups:
+/// declaring one, rebuilding one and setting the window all wait their turn behind a load
 /// into the same table, which the server reports as a `RESOURCE_LOCKED` 409
 /// with a `Retry-After`. That one is retried until [`LOCK_RETRY_TIMEOUT`]; any
 /// other 409 is the caller's to read.
@@ -514,13 +456,7 @@ fn send_when_unlocked(
 }
 
 fn get_rollup(api: &Api, database_id: &str, id: &str) -> Result<Value, ApiError> {
-    parse_json(&send(
-        api,
-        Method::GET,
-        &rollup_path(database_id, id),
-        &[],
-        None,
-    )?)
+    sdk::parse_json(&api.send_checked(Method::GET, &rollup_path(database_id, id), &[], None)?)
 }
 
 fn list_rollups(
@@ -536,8 +472,7 @@ fn list_rollups(
     if let Some(table) = table {
         query.push(("table_name", table.to_string()));
     }
-    let mut body = parse_json(&send(
-        api,
+    let mut body: Value = sdk::parse_json(&api.send_checked(
         Method::GET,
         &rollups_path(database_id),
         &query,
@@ -640,7 +575,7 @@ fn start_build(api: &Api, database_id: &str, id: &str) -> Result<BuildStart, Api
     let path = format!("{}/rebuild", rollup_path(database_id, id));
     let refusal = match send_when_unlocked(api, Method::POST, &path, None) {
         Ok(body) => {
-            return Ok(BuildStart::Started(Build::from_response(parse_json(
+            return Ok(BuildStart::Started(Build::from_response(sdk::parse_json(
                 &body,
             )?)));
         }
@@ -669,7 +604,7 @@ fn declare_and_start(
     body: &Value,
 ) -> Result<Build, (ApiError, Option<Build>)> {
     let declared = send_when_unlocked(api, Method::POST, &rollups_path(database_id), Some(body))
-        .and_then(|text| parse_json(&text))
+        .and_then(|text| sdk::parse_json(&text))
         .map(Build::from_response)
         .map_err(|e| (e, None))?;
     if declared.job_id.is_some() {
@@ -772,7 +707,7 @@ fn wait_until_built(
         let failure = match api.send_raw(Method::GET, &path, &[], None, Some(POLL_TIMEOUT)) {
             Ok((status, _, body)) if status.is_success() => {
                 failed_polls = 0;
-                let value = parse_json(&body)?;
+                let value = sdk::parse_json(&body)?;
                 let rollup = Rollup::from_value(&value)?;
                 match rollup.status.as_str() {
                     "ready" => return Ok(Built::Ready(value)),
@@ -866,7 +801,9 @@ fn wait_or_exit(api: &Api, database_id: &str, build: &Build) -> Value {
             );
             std::process::exit(1);
         }
-        Ok(Built::Dropped) => exit_with(&format!("rollup {id} was removed while it was building")),
+        Ok(Built::Dropped) => {
+            output::fail(&format!("rollup {id} was removed while it was building"))
+        }
         Err(e) => {
             e.print();
             eprintln!(
@@ -920,7 +857,7 @@ fn set_table_window(
         }
         let path = format!("{}/window", rollup_path(database_id, id));
         match send_when_unlocked(api, Method::PUT, &path, Some(&body)) {
-            Ok(text) => return parse_json(&text).map_err(WindowError::Api),
+            Ok(text) => return sdk::parse_json(&text).map_err(WindowError::Api),
             // This rollup changed state since it was listed; another may not have.
             Err(e @ ApiError::Status { status, .. }) if status == StatusCode::CONFLICT => {
                 refusal = Some(e)
@@ -1126,9 +1063,9 @@ fn list(
     table: Option<&str>,
     output: &str,
 ) {
-    let (schema, table) = list_filter(schema, table).unwrap_or_else(|e| exit_with(&e));
+    let (schema, table) = list_filter(schema, table).unwrap_or_else(|e| output::fail(&e));
     let api = Api::new(Some(workspace_id));
-    let database_id = database_id(&api, database);
+    let database_id = databases::resolve_database_or_current(&api, database);
     let rollups = list_rollups(&api, &database_id, schema.as_deref(), table.as_deref())
         .unwrap_or_else(|e| e.exit());
     if output != "table" {
@@ -1149,7 +1086,7 @@ fn list(
 fn show(workspace_id: &str, database: Option<&str>, id: &str, output: &str) {
     let id = checked_id(id);
     let api = Api::new(Some(workspace_id));
-    let database_id = database_id(&api, database);
+    let database_id = databases::resolve_database_or_current(&api, database);
     let rollup = get_rollup(&api, &database_id, id).unwrap_or_else(|e| e.exit());
     if output != "table" {
         return print_value(&rollup, output);
@@ -1162,7 +1099,7 @@ fn show(workspace_id: &str, database: Option<&str>, id: &str, output: &str) {
 fn rebuild(workspace_id: &str, database: Option<&str>, id: &str, async_mode: bool, output: &str) {
     let id = checked_id(id);
     let api = Api::new(Some(workspace_id));
-    let database_id = database_id(&api, database);
+    let database_id = databases::resolve_database_or_current(&api, database);
     let build = match start_build(&api, &database_id, id).unwrap_or_else(|e| e.exit()) {
         BuildStart::Started(build) => build,
         BuildStart::AlreadyBuilding(rollup) => Build {
@@ -1193,10 +1130,10 @@ fn window(workspace_id: &str, table: &str, database: Option<&str>, window_secs: 
         list_rollups(&api, &database_id, Some(&schema), Some(&tbl)).unwrap_or_else(|e| e.exit());
     let rollup = match set_table_window(&api, &database_id, &rollups, window_secs) {
         Ok(rollup) => rollup,
-        Err(WindowError::NoRollups) => exit_with(&format!(
+        Err(WindowError::NoRollups) => output::fail(&format!(
             "{schema}.{tbl} has no rollups, so it has no window to set"
         )),
-        Err(WindowError::NoneSettable) => exit_with(&format!(
+        Err(WindowError::NoneSettable) => output::fail(&format!(
             "every rollup on {schema}.{tbl} needs a rebuild or is being removed; rebuild one \
              first (`hotdata rollups list --table {schema}.{tbl}`, then `hotdata rollups \
              rebuild <id>`)"
@@ -1225,18 +1162,12 @@ fn remove(workspace_id: &str, database: Option<&str>, id: &str) {
     use crate::style::Stylize;
     let id = checked_id(id);
     let api = Api::new(Some(workspace_id));
-    let database_id = database_id(&api, database);
+    let database_id = databases::resolve_database_or_current(&api, database);
 
     // The server answers once the rollup is gone, which waits for a build
     // step that is running on it.
     let spinner = crate::util::spinner("removing rollup (this can take up to two minutes)...");
-    let result = send(
-        &api,
-        Method::DELETE,
-        &rollup_path(&database_id, id),
-        &[],
-        None,
-    );
+    let result = api.send_checked(Method::DELETE, &rollup_path(&database_id, id), &[], None);
     spinner.finish_and_clear();
 
     let Err(e) = result else {

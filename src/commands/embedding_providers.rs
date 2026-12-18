@@ -204,30 +204,25 @@ pub fn list(workspace_id: &str, format: &str) {
     .collect();
 
     use crate::style::Stylize;
-    match format {
-        "json" => println!("{}", serde_json::to_string_pretty(&providers).unwrap()),
-        "yaml" => print!("{}", serde_yaml::to_string(&providers).unwrap()),
-        "table" => {
-            if providers.is_empty() {
-                eprintln!("{}", "No embedding providers found.".dark_grey());
-                return;
-            }
-            let rows: Vec<Vec<String>> = providers
-                .iter()
-                .map(|p| {
-                    vec![
-                        p.id.clone(),
-                        p.name.clone(),
-                        p.provider_type.clone(),
-                        p.source.clone(),
-                        if p.has_secret { "yes" } else { "no" }.to_string(),
-                    ]
-                })
-                .collect();
-            crate::output::table::print(&["ID", "NAME", "TYPE", "SOURCE", "SECRET"], &rows);
+    crate::output::render(format, &providers, || {
+        if providers.is_empty() {
+            eprintln!("{}", "No embedding providers found.".dark_grey());
+            return;
         }
-        _ => unreachable!(),
-    }
+        let rows: Vec<Vec<String>> = providers
+            .iter()
+            .map(|p| {
+                vec![
+                    p.id.clone(),
+                    p.name.clone(),
+                    p.provider_type.clone(),
+                    p.source.clone(),
+                    if p.has_secret { "yes" } else { "no" }.to_string(),
+                ]
+            })
+            .collect();
+        crate::output::table::print(&["ID", "NAME", "TYPE", "SOURCE", "SECRET"], &rows);
+    });
 }
 
 pub fn get(workspace_id: &str, id: &str, format: &str) {
@@ -240,24 +235,19 @@ pub fn get(workspace_id: &str, id: &str, format: &str) {
     .unwrap_or_else(|e| e.exit())
     .into();
 
-    match format {
-        "json" => println!("{}", serde_json::to_string_pretty(&p).unwrap()),
-        "yaml" => print!("{}", serde_yaml::to_string(&p).unwrap()),
-        "table" => {
-            println!("id:           {}", p.id);
-            println!("name:         {}", p.name);
-            println!("type:         {}", p.provider_type);
-            println!("source:       {}", p.source);
-            println!("has_secret:   {}", p.has_secret);
-            println!("created_at:   {}", crate::util::format_date(&p.created_at));
-            println!("updated_at:   {}", crate::util::format_date(&p.updated_at));
-            println!(
-                "config:       {}",
-                serde_json::to_string_pretty(&p.config).unwrap_or_default()
-            );
-        }
-        _ => unreachable!(),
-    }
+    crate::output::render(format, &p, || {
+        println!("id:           {}", p.id);
+        println!("name:         {}", p.name);
+        println!("type:         {}", p.provider_type);
+        println!("source:       {}", p.source);
+        println!("has_secret:   {}", p.has_secret);
+        println!("created_at:   {}", crate::util::format_date(&p.created_at));
+        println!("updated_at:   {}", crate::util::format_date(&p.updated_at));
+        println!(
+            "config:       {}",
+            serde_json::to_string_pretty(&p.config).unwrap_or_default()
+        );
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -293,16 +283,11 @@ pub fn create(
     let parsed = serde_json::to_value(&resp).unwrap_or_default();
 
     eprintln!("{}", "Embedding provider created.".green());
-    match format {
-        "json" => println!("{}", serde_json::to_string_pretty(&parsed).unwrap()),
-        "yaml" => print!("{}", serde_yaml::to_string(&parsed).unwrap()),
-        "table" => {
-            println!("id:    {}", parsed["id"].as_str().unwrap_or(""));
-            println!("name:  {}", parsed["name"].as_str().unwrap_or(""));
-            println!("type:  {}", parsed["provider_type"].as_str().unwrap_or(""));
-        }
-        _ => unreachable!(),
-    }
+    crate::output::render(format, &parsed, || {
+        println!("id:    {}", parsed["id"].as_str().unwrap_or(""));
+        println!("name:  {}", parsed["name"].as_str().unwrap_or(""));
+        println!("type:  {}", parsed["provider_type"].as_str().unwrap_or(""));
+    });
 }
 
 pub fn update(
@@ -349,18 +334,13 @@ pub fn update(
     let resp = serde_json::to_value(&resp).unwrap_or_default();
 
     eprintln!("{}", "Embedding provider updated.".green());
-    match format {
-        "json" => println!("{}", serde_json::to_string_pretty(&resp).unwrap()),
-        "yaml" => print!("{}", serde_yaml::to_string(&resp).unwrap()),
-        "table" => {
-            println!("id:          {}", resp["id"].as_str().unwrap_or(""));
-            println!("name:        {}", resp["name"].as_str().unwrap_or(""));
-            if let Some(updated_at) = resp["updated_at"].as_str() {
-                println!("updated_at:  {}", crate::util::format_date(updated_at));
-            }
+    crate::output::render(format, &resp, || {
+        println!("id:          {}", resp["id"].as_str().unwrap_or(""));
+        println!("name:        {}", resp["name"].as_str().unwrap_or(""));
+        if let Some(updated_at) = resp["updated_at"].as_str() {
+            println!("updated_at:  {}", crate::util::format_date(updated_at));
         }
-        _ => unreachable!(),
-    }
+    });
 }
 
 pub fn delete(workspace_id: &str, id: &str) {

@@ -7,7 +7,8 @@
 //! spinner wrapper, one detail-view label width, one `@file.json` parser, one
 //! date cell. Each group keeps its own request-building logic.
 
-use crate::util;
+pub use crate::output::{empty_notice, fail, hint, render};
+use crate::util::{self, format_duration};
 
 /// Detail-view label column. Wide enough for the longest label in the group
 /// (`config version:`), so the values in `datasource show` / `ingest show` /
@@ -22,17 +23,6 @@ const LABEL_WIDTH: usize = 16;
 /// screen to change, not for how fast the work could be nudged along — and a
 /// caller who stops waiting has changed nothing about what happens next.
 pub const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(3);
-
-/// Render a value for `-o json|yaml`, or fall through to the human branch.
-/// One definition so the json-println / yaml-print convention cannot drift
-/// between the (many) commands that support all three formats.
-pub fn render<T: serde::Serialize>(output: &str, value: &T, human: impl FnOnce()) {
-    match output {
-        "json" => println!("{}", serde_json::to_string_pretty(value).unwrap()),
-        "yaml" => print!("{}", serde_yaml::to_string(value).unwrap()),
-        _ => human(),
-    }
-}
 
 /// Run `f` under a spinner, clearing it before either returning the value or
 /// printing the error — the clear-before-exit invariant lives here instead of
@@ -54,31 +44,15 @@ pub fn with_spinner<T>(
     }
 }
 
-/// Fatal command-layer error: the message the user can act on, then exit 1.
-pub fn fail(msg: &str) -> ! {
-    use crate::style::Stylize;
-    eprintln!("{}", format!("error: {msg}").red());
-    std::process::exit(1);
-}
-
 /// One line of a detail view: a dark-grey aligned label, then the value.
 pub fn field(label: &str, value: &str) {
     use crate::style::Stylize;
     println!("{}{}", format!("{label:<LABEL_WIDTH$}").dark_grey(), value);
 }
 
-/// A closing hint under a detail view or ack — always dark grey, always the
-/// next command to run.
-pub fn hint(msg: &str) {
-    use crate::style::Stylize;
-    println!("{}", msg.dark_grey());
-}
-
-/// An empty-listing notice. Goes to **stderr** so `-o table | …` pipelines see
-/// an empty stdout rather than prose.
-pub fn empty_notice(msg: &str) {
-    use crate::style::Stylize;
-    eprintln!("{}", msg.dark_grey());
+/// One-line JSON for a detail-view value.
+pub fn compact_json(v: &serde_json::Value) -> String {
+    serde_json::to_string(v).unwrap_or_else(|_| "-".into())
 }
 
 /// CREATED/STARTED cell for the listing tables — util::format_date, aligned
@@ -254,17 +228,6 @@ pub fn schedule_cell(
         (None, Some(next)) => format!("next {}", util::format_date(next)),
         (None, None) => "-".into(),
     }
-}
-
-/// Seconds back to the compact form `--every` accepts, so a listing reads the
-/// way the flag was written.
-pub fn format_duration(seconds: u64) -> String {
-    for (unit, size) in [("d", 86_400u64), ("h", 3_600), ("m", 60)] {
-        if seconds.is_multiple_of(size) && seconds >= size {
-            return format!("{}{unit}", seconds / size);
-        }
-    }
-    format!("{seconds}s")
 }
 
 // --- run status vocabulary -------------------------------------------------

@@ -62,8 +62,8 @@
 use crate::client::ingest::{Ingest, IngestClient, IngestCreate, SchedulePatch};
 use crate::commands::datasource::{self, DatasourceCommands};
 use crate::commands::ingest_common::{
-    cell, date_cell, destination_cell, destination_detail, empty_notice, fail, field, hint,
-    is_terminal, parse_duration, parse_json_arg, parse_next_run_at, poll_until,
+    cell, compact_json, date_cell, destination_cell, destination_detail, empty_notice, fail, field,
+    hint, is_terminal, parse_duration, parse_json_arg, parse_next_run_at, poll_until,
     presented_run_status, render, run_status_cell, schedule_cell, wait_timed_out, with_spinner,
 };
 use crate::util;
@@ -1392,10 +1392,6 @@ fn print_ingest_identity(ing: &Ingest) {
 /// everything else in flight yellow.
 fn state_cell(state: Option<&str>) -> String {
     state.map(util::color_status).unwrap_or_else(|| "-".into())
-}
-
-fn compact_json(v: &serde_json::Value) -> String {
-    serde_json::to_string(v).unwrap_or_else(|_| "-".into())
 }
 
 // --- cancel / resume / delete ------------------------------------------------
