@@ -476,6 +476,8 @@ struct Limits {
     /// for a pipe, whose next row may be a long time coming; a file is read
     /// as fast as it can be, so its requests are filled.
     idle_flush: Option<Duration>,
+    /// Gzip request bodies (see [`Gzip`]). Off in tests that match plain bodies.
+    gzip: bool,
 }
 
 /// What an append came to.
@@ -560,19 +562,59 @@ fn busy_wait(headers: &reqwest::header::HeaderMap, attempt: u32) -> Duration {
         .min(MAX_BUSY_WAIT)
 }
 
+/// Whether append requests are gzip-compressed. Servers since runtimedb #2066
+/// take gzip bodies; older ones answer 400 (or a proxy 415). The first request
+/// finds out: `Unknown` sends gzip, and a 400/415 resends that batch plain.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Gzip {
+    Unknown,
+    On,
+    Off,
+}
+
+fn gzip_body(body: &[u8]) -> Vec<u8> {
+    use flate2::{Compression, write::GzEncoder};
+    // Fast level: JSON rows still shrink several times over, and a full
+    // 60 MiB batch compresses in well under a second.
+    let mut enc = GzEncoder::new(Vec::with_capacity(body.len() / 4), Compression::fast());
+    enc.write_all(body).expect("writing to a Vec cannot fail");
+    enc.finish().expect("writing to a Vec cannot fail")
+}
+
 /// Send one request of rows. A 429 (too many rows waiting to be stored, or
 /// the first rows still being set up) is retried; it means nothing was added.
 fn send_batch(
     api: &Api,
     path: &str,
     body: Vec<u8>,
+    gzip: &mut Gzip,
     pause: &mut impl FnMut(Duration),
 ) -> Result<Value, ApiError> {
     let mut attempt = 0;
+    let mut packed: Option<Vec<u8>> = None;
     loop {
-        let (status, headers, text) = api.post_json_text(path, body.clone())?;
+        let compress = *gzip != Gzip::Off;
+        let (status, headers, text) = if compress {
+            let packed = packed.get_or_insert_with(|| gzip_body(&body));
+            api.post_json_text(path, packed.clone(), true)?
+        } else {
+            api.post_json_text(path, body.clone(), false)?
+        };
         if status.is_success() {
+            if *gzip == Gzip::Unknown {
+                *gzip = Gzip::On;
+            }
             return parse_json(&text);
+        }
+        // A server without gzip support reads the compressed bytes as bad
+        // JSON (400), or a proxy refuses the encoding (415). Retry this batch
+        // plain; if that works, the server is old and later batches go plain.
+        // A real 400 fails again plain, with the server's own message.
+        if *gzip == Gzip::Unknown
+            && (status == StatusCode::BAD_REQUEST || status == StatusCode::UNSUPPORTED_MEDIA_TYPE)
+        {
+            *gzip = Gzip::Off;
+            continue;
         }
         // 429 (too many requests), 503 (the catalog is busy) and a 409 lock
         // all mean "try again shortly", and say when in Retry-After.
@@ -658,6 +700,11 @@ fn append_rows<R: Read + Send + 'static>(
     mut progress: impl FnMut(&Appended),
 ) -> Result<(), AppendError> {
     let path = format!("{}/spans/ingest/sync", stream_path(id));
+    let mut gzip = if limits.gzip {
+        Gzip::Unknown
+    } else {
+        Gzip::Off
+    };
     let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(READ_AHEAD_ROWS);
     let reader = std::thread::spawn(move || -> Result<u64, String> {
         let mut src = BufReader::new(src);
@@ -674,8 +721,8 @@ fn append_rows<R: Read + Send + 'static>(
         if rows == 0 {
             return Ok(());
         }
-        let response =
-            send_batch(api, &path, batch.finish(), &mut pause).map_err(AppendError::Api)?;
+        let response = send_batch(api, &path, batch.finish(), &mut gzip, &mut pause)
+            .map_err(AppendError::Api)?;
         added.requests += 1;
         added.rows_added += response["rows_added"].as_u64().unwrap_or(rows);
         if let Some(columns) = response.get("columns").filter(|c| !c.is_null()) {
@@ -956,6 +1003,7 @@ fn append(workspace_id: &str, id: &str, file: Option<&str>, output: &str) {
         max_request_bytes: MAX_REQUEST_BYTES,
         idle_flush: file.is_none().then_some(IDLE_FLUSH),
         max_age: file.is_none().then_some(MAX_ROW_AGE),
+        gzip: true,
     };
 
     let spinner = std::io::stderr()
@@ -1181,6 +1229,7 @@ mod tests {
             max_request_bytes: MAX_REQUEST_BYTES,
             idle_flush: None,
             max_age: None,
+            gzip: false,
         }
     }
 
@@ -1263,6 +1312,7 @@ mod tests {
                     max_request_bytes: MAX_REQUEST_BYTES,
                     idle_flush: Some(Duration::from_millis(50)),
                     max_age: Some(Duration::from_secs(5)),
+                    gzip: false,
                 },
                 &mut added,
                 |_| {},
@@ -1294,6 +1344,7 @@ mod tests {
                     max_request_bytes: MAX_REQUEST_BYTES,
                     idle_flush: Some(Duration::from_millis(500)),
                     max_age: Some(Duration::from_millis(100)),
+                    gzip: false,
                 },
                 &mut added,
                 |_| {},
@@ -1359,6 +1410,7 @@ mod tests {
                 max_request_bytes: 1000,
                 idle_flush: None,
                 max_age: None,
+                gzip: false,
             },
             &mut added,
             |_| {},
@@ -1689,6 +1741,112 @@ mod tests {
         assert_eq!(added.columns.unwrap()[0]["name"], "z");
     }
 
+    fn gunzip(body: &[u8]) -> String {
+        let mut out = String::new();
+        flate2::read::GzDecoder::new(body)
+            .read_to_string(&mut out)
+            .unwrap();
+        out
+    }
+
+    fn gzip_limits() -> Limits {
+        Limits {
+            gzip: true,
+            ..limits(BATCH_BYTES)
+        }
+    }
+
+    #[test]
+    fn append_gzips_the_body_when_the_server_takes_it() {
+        let mut server = mockito::Server::new();
+        let mock = server
+            .mock("POST", ingest_path().as_str())
+            .match_header("content-encoding", "gzip")
+            .match_request(|req| gunzip(req.body().unwrap()) == r#"{"spans":[{"a":1},{"a":2}]}"#)
+            .with_status(200)
+            .with_body(r#"{"rows_added":2}"#)
+            .create();
+        let mut added = Appended::default();
+        append_rows(
+            &api(&server),
+            ID,
+            std::io::Cursor::new(b"{\"a\":1}\n{\"a\":2}\n".to_vec()),
+            &gzip_limits(),
+            &mut added,
+            |_| {},
+            |_| {},
+        )
+        .unwrap();
+        mock.assert();
+        assert_eq!(added.rows_added, 2);
+    }
+
+    #[test]
+    fn append_falls_back_to_plain_bodies_on_a_server_without_gzip() {
+        let mut server = mockito::Server::new();
+        // An old server reads gzip bytes as bad JSON: 400. The same batch is
+        // resent plain, and the next batch goes plain without trying gzip.
+        let refused = server
+            .mock("POST", ingest_path().as_str())
+            .match_header("content-encoding", "gzip")
+            .with_status(400)
+            .with_body(r#"{"error":{"message":"invalid JSON body"}}"#)
+            .expect(1)
+            .create();
+        let plain = server
+            .mock("POST", ingest_path().as_str())
+            .match_header("content-encoding", mockito::Matcher::Missing)
+            .match_body(r#"{"spans":[{"a":"x"},{"a":"x"}]}"#)
+            .with_status(200)
+            .with_body(r#"{"rows_added":2}"#)
+            .expect(2)
+            .create();
+        let mut added = Appended::default();
+        append_rows(
+            &api(&server),
+            ID,
+            std::io::Cursor::new("{\"a\":\"x\"}\n".repeat(4).into_bytes()),
+            &Limits {
+                gzip: true,
+                ..limits(32)
+            },
+            &mut added,
+            |_| {},
+            |_| {},
+        )
+        .unwrap();
+        refused.assert();
+        plain.assert();
+        assert_eq!(added.rows_added, 4);
+        assert_eq!(added.requests, 2);
+    }
+
+    #[test]
+    fn a_bad_row_fails_plain_with_the_servers_own_message() {
+        let mut server = mockito::Server::new();
+        let mock = server
+            .mock("POST", ingest_path().as_str())
+            .with_status(400)
+            .with_body(r#"{"error":{"message":"row 1 lacks the time column"}}"#)
+            .expect(2)
+            .create();
+        let mut added = Appended::default();
+        let err = append_rows(
+            &api(&server),
+            ID,
+            std::io::Cursor::new(b"{\"a\":1}\n".to_vec()),
+            &gzip_limits(),
+            &mut added,
+            |_| {},
+            |_| {},
+        )
+        .unwrap_err();
+        mock.assert();
+        assert!(
+            matches!(err, AppendError::Api(ApiError::Status { ref body, .. }) if body.contains("time column"))
+        );
+    }
+
     #[test]
     fn append_reads_an_array_and_a_single_pretty_printed_object() {
         let mut server = mockito::Server::new();
@@ -1774,6 +1932,7 @@ mod tests {
                 max_request_bytes: 64,
                 idle_flush: None,
                 max_age: None,
+                gzip: false,
             },
             &mut added,
             |_| {},
@@ -1901,6 +2060,7 @@ mod tests {
                 max_request_bytes: MAX_REQUEST_BYTES,
                 idle_flush: Some(Duration::from_millis(50)),
                 max_age: None,
+                gzip: false,
             },
             &mut added,
             |_| {},

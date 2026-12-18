@@ -312,6 +312,13 @@ pub enum DatabasesCommands {
         #[arg(long, default_value = "hotsql", value_parser = ["hotsql", "duckdb", "postgres", "snowflake", "clickhouse"])]
         dialect: String,
 
+        /// Bind a value to `$name` in the SQL (repeatable): `--param id=17`.
+        /// A number, `true`, `false` or `null` is sent as that JSON value;
+        /// anything else as a string. Quote to force a string: `--param 'id="17"'`.
+        /// Values are bound, never pasted into the SQL
+        #[arg(long = "param", value_name = "NAME=VALUE", value_parser = crate::commands::query::parse_param)]
+        params: Vec<(String, serde_json::Value)>,
+
         /// Output format. `id` prints only the stored result's id, without
         /// downloading rows (for commands that read a result by id)
         #[arg(long = "output", short = 'o', default_value = "table", value_parser = ["table", "json", "csv", "id"], global = true)]

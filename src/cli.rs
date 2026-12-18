@@ -65,6 +65,13 @@ pub enum Commands {
         #[arg(long, default_value = "hotsql", value_parser = ["hotsql", "duckdb", "postgres", "snowflake", "clickhouse"])]
         dialect: String,
 
+        /// Bind a value to `$name` in the SQL (repeatable): `--param id=17`.
+        /// A number, `true`, `false` or `null` is sent as that JSON value;
+        /// anything else as a string. Quote to force a string: `--param 'id="17"'`.
+        /// Values are bound, never pasted into the SQL
+        #[arg(long = "param", value_name = "NAME=VALUE", value_parser = crate::commands::query::parse_param)]
+        params: Vec<(String, serde_json::Value)>,
+
         /// Output format. `id` prints only the stored result's id, without
         /// downloading rows (for commands that read a result by id)
         #[arg(long = "output", short = 'o', default_value = "table", value_parser = ["table", "json", "csv", "id"], global = true)]
@@ -195,11 +202,15 @@ pub enum Commands {
 /// Subcommands for `hotdata manage` — account and CLI utilities.
 #[derive(Subcommand)]
 pub enum ManageCommands {
-    /// Show workspace usage: queries, bytes scanned, and stored bytes
+    /// Show workspace usage: queries, bytes scanned, stored bytes, and stream ingest bytes
     Usage {
         /// Only count usage since this RFC 3339 timestamp (e.g. 2026-06-01T00:00:00Z); defaults to the current billing window
         #[arg(long)]
         since: Option<String>,
+
+        /// Only count usage before this RFC 3339 timestamp (exclusive); defaults to no end
+        #[arg(long)]
+        until: Option<String>,
 
         /// Workspace ID for this command only (defaults to the current workspace; switch with `workspaces use`)
         #[arg(long, short = 'w', global = true)]
@@ -282,6 +293,39 @@ mod tests {
             );
         }
         assert!(!parses(&["query", "SELECT 1", "--dialect", "mysql"]));
+    }
+
+    #[test]
+    fn query_takes_repeated_params() {
+        use crate::commands::query::parse_param;
+        use serde_json::json;
+        assert!(parses(&[
+            "query",
+            "SELECT $a, $b",
+            "--param",
+            "a=1",
+            "--param",
+            "b=x"
+        ]));
+        assert!(parses(&[
+            "databases",
+            "query",
+            "SELECT $a",
+            "--param",
+            "a=1"
+        ]));
+        assert!(!parses(&["query", "SELECT $a", "--param", "a"]));
+        assert!(!parses(&["query", "SELECT 1", "--param", "1a=1"]));
+        assert!(!parses(&["query", "SELECT 1", "--param", "a=[1]"]));
+
+        assert_eq!(parse_param("n=17"), Ok(("n".into(), json!(17))));
+        assert_eq!(parse_param("f=1.5"), Ok(("f".into(), json!(1.5))));
+        assert_eq!(parse_param("b=true"), Ok(("b".into(), json!(true))));
+        assert_eq!(parse_param("z=null"), Ok(("z".into(), json!(null))));
+        assert_eq!(parse_param(r#"s="17""#), Ok(("s".into(), json!("17"))));
+        assert_eq!(parse_param("w=1 hour"), Ok(("w".into(), json!("1 hour"))));
+        assert_eq!(parse_param("e="), Ok(("e".into(), json!(""))));
+        assert_eq!(parse_param("eq=a=b"), Ok(("eq".into(), json!("a=b"))));
     }
 
     #[test]

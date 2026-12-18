@@ -489,7 +489,44 @@ fn fail_run(api: &Api, error_msg: &str) -> ! {
     std::process::exit(1);
 }
 
-pub fn execute(sql: &str, workspace_id: &str, database: Option<&str>, format: &str, dialect: &str) {
+/// Parse a `--param NAME=VALUE` flag. A JSON scalar (number, `true`, `false`,
+/// `null`, or a quoted string) keeps its JSON type; any other text is a string.
+/// Objects and arrays are refused: the server binds scalars only.
+pub fn parse_param(raw: &str) -> Result<(String, serde_json::Value), String> {
+    let (name, value) = raw
+        .split_once('=')
+        .ok_or_else(|| format!("expected NAME=VALUE, got `{raw}`"))?;
+    let name = name.trim();
+    let valid = name
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !valid {
+        return Err(format!(
+            "invalid parameter name `{name}`: use letters, digits and underscores, starting with a letter or underscore"
+        ));
+    }
+    let value = match serde_json::from_str::<serde_json::Value>(value) {
+        Ok(v @ (serde_json::Value::Object(_) | serde_json::Value::Array(_))) => {
+            return Err(format!(
+                "parameter `{name}`: value must be a string, number, boolean or null, got {v}"
+            ));
+        }
+        Ok(v) => v,
+        Err(_) => serde_json::Value::String(value.to_string()),
+    };
+    Ok((name.to_string(), value))
+}
+
+pub fn execute(
+    sql: &str,
+    workspace_id: &str,
+    database: Option<&str>,
+    format: &str,
+    dialect: &str,
+    params: Vec<(String, serde_json::Value)>,
+) {
     // Scope to the explicit --database flag (an id, catalog, or name — resolved
     // to an id here), else the active database resolved at construction
     // (HOTDATA_DATABASE / current database). The scoped `Api` carries the
@@ -507,6 +544,10 @@ pub fn execute(sql: &str, workspace_id: &str, database: Option<&str>, format: &s
     // non-default dialect so ordinary queries keep their existing request shape.
     if dialect != "hotsql" {
         request.dialect = Some(Some(dialect.to_string()));
+    }
+    if !params.is_empty() {
+        let map: serde_json::Map<String, serde_json::Value> = params.into_iter().collect();
+        request.params = Some(Some(serde_json::Value::Object(map)));
     }
 
     let outcome = crate::client::sdk::block_with_wakeup(

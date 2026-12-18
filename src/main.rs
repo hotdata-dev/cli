@@ -199,6 +199,7 @@ fn main() {
                 workspace_id,
                 database,
                 dialect,
+                params,
                 output,
                 command,
             } => {
@@ -214,6 +215,7 @@ fn main() {
                             database.as_deref(),
                             &output,
                             &dialect,
+                            params,
                         ),
                         None => {
                             use clap::CommandFactory;
@@ -540,6 +542,7 @@ fn main() {
                             sql,
                             database,
                             dialect,
+                            params,
                             output,
                             command,
                         }) => match command {
@@ -553,6 +556,7 @@ fn main() {
                                     database.as_deref(),
                                     &output,
                                     &dialect,
+                                    params,
                                 ),
                                 None => {
                                     use clap::CommandFactory;
@@ -770,11 +774,12 @@ fn main() {
             Commands::Manage { command } => match command {
                 cli::ManageCommands::Usage {
                     since,
+                    until,
                     workspace_id,
                     output,
                 } => {
                     let workspace_id = resolve_workspace(workspace_id);
-                    usage::usage(&workspace_id, since.as_deref(), &output);
+                    usage::usage(&workspace_id, since.as_deref(), until.as_deref(), &output);
                 }
                 cli::ManageCommands::Completions { shell } => {
                     use clap::CommandFactory;
