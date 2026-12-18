@@ -46,9 +46,17 @@ impl Index {
     /// column, which the server's `vector_distance` rewrite does not match —
     /// the source column is what callers must name.
     fn search_column(&self) -> Option<String> {
-        self.source_column
-            .clone()
-            .or_else(|| self.columns.first().cloned())
+        self.search_columns().into_iter().next()
+    }
+
+    /// Every column a search query targets: the embedding source column of an
+    /// auto-embed index, otherwise all indexed columns. A text (BM25) index can
+    /// cover several columns, and a search must query each of them.
+    fn search_columns(&self) -> Vec<String> {
+        match &self.source_column {
+            Some(source) => vec![source.clone()],
+            None => self.columns.clone(),
+        }
     }
 
     /// Columns this index added to the table. Only an auto-embed vector index
@@ -714,6 +722,9 @@ pub struct LocatedIndex {
     pub table: String,
     pub index_type: String,
     pub search_column: String,
+    /// All columns a search targets, `search_column` first. More than one only
+    /// for a text (BM25) index created over several columns.
+    pub search_columns: Vec<String>,
     /// Source text column of an embedding-backed vector index — one created
     /// over a text column with an embedding provider, whose vectors the server
     /// generates. `None` for every other index, including a vector index over
@@ -795,6 +806,7 @@ pub fn locate_by_name(
                 table,
                 index_type: one.inner.index_type.clone(),
                 search_column,
+                search_columns: one.inner.search_columns(),
                 source_column: one.inner.source_column.clone(),
                 generated_columns: one.inner.generated_columns(),
                 status: one.inner.status.clone(),
@@ -844,6 +856,38 @@ pub fn delete(workspace_id: &str, scope: IndexScope<'_>, index_name: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn index_on(columns: &[&str], source_column: Option<&str>) -> Index {
+        Index {
+            index_name: "i".into(),
+            index_type: "bm25".into(),
+            columns: columns.iter().map(|c| c.to_string()).collect(),
+            metric: None,
+            source_column: source_column.map(str::to_string),
+            algorithm: None,
+            probe_fraction: None,
+            vector_precision: None,
+            nlist: None,
+            status: "ready".into(),
+            created_at: String::new(),
+            updated_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn search_columns_cover_every_column_of_a_text_index() {
+        let idx = index_on(&["title", "body"], None);
+        assert_eq!(idx.search_columns(), vec!["title", "body"]);
+        assert_eq!(idx.search_column().as_deref(), Some("title"));
+    }
+
+    #[test]
+    fn search_columns_of_an_auto_embed_index_are_its_source_column() {
+        let idx = index_on(&["body_embedding"], Some("body"));
+        assert_eq!(idx.search_columns(), vec!["body"]);
+        assert_eq!(idx.search_column().as_deref(), Some("body"));
+        assert!(index_on(&[], None).search_column().is_none());
+    }
 
     #[test]
     fn create_response_async_json_exposes_job_id() {

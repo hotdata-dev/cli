@@ -350,6 +350,61 @@ fn build_search_sql(
     }
 }
 
+/// Rank column the multi-column text search adds to pick each row's best hit.
+const MULTI_COLUMN_RANK: &str = "__hotdata_rank";
+
+/// Build the SQL for a text search over an index on several columns.
+///
+/// The server's `bm25_search` reads one column, so this searches each indexed
+/// column and merges the hits in one query:
+/// - each column returns its top `limit` hits (the explicit 4th argument);
+/// - `UNION ALL` joins them, and a row found in several columns is kept once,
+///   with its **highest** score (`row_number()` over every table column,
+///   ordered by score). Max, not sum: a row ranks by its best match, and a
+///   column's top `limit` then always holds every row of the merged top `limit`;
+/// - the merged rows are ordered by score and cut to `limit`.
+///
+/// `table_columns` identify a row, so they must be every column of the table.
+/// The projection follows the single-column search: `--select` plus `score`,
+/// else every column.
+fn build_multi_column_bm25_sql(
+    table_fqn: &str,
+    columns: &[String],
+    query: &str,
+    select: Option<&str>,
+    table_columns: &[String],
+    limit: u32,
+) -> String {
+    let lit = |s: &str| s.replace('\'', "''");
+    let hits: Vec<String> = columns
+        .iter()
+        .map(|c| {
+            format!(
+                "SELECT * FROM bm25_search('{}', '{}', '{}', {limit})",
+                lit(table_fqn),
+                lit(c),
+                lit(query),
+            )
+        })
+        .collect();
+    let partition: Vec<String> = table_columns.iter().map(|c| quote_ident(c)).collect();
+    let projection = match select {
+        Some(cols) if cols.split(',').any(|c| c.trim() == "score") => cols.to_string(),
+        Some(cols) => format!("{cols}, score"),
+        None => "*".to_string(),
+    };
+    format!(
+        "SELECT {projection} FROM (\
+         SELECT * EXCLUDE ({MULTI_COLUMN_RANK}) FROM (\
+         SELECT *, row_number() OVER (PARTITION BY {} ORDER BY score DESC) AS {MULTI_COLUMN_RANK} \
+         FROM ({}) AS hits\
+         ) AS ranked WHERE {MULTI_COLUMN_RANK} = 1\
+         ) AS merged ORDER BY score DESC LIMIT {limit}",
+        partition.join(", "),
+        hits.join(" UNION ALL "),
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn create(
     workspace_id: &str,
@@ -517,7 +572,10 @@ fn show_value(name: &str, loc: &indexes::LocatedIndex) -> serde_json::Value {
         "kind": search_kind(&loc.index_type),
         "index_type": loc.index_type,
         "table": format!("{}.{}.{}", loc.catalog, loc.schema, loc.table),
+        // `column` is the first searched column, kept for compatibility;
+        // `columns` lists all of them (several for a multi-column text index).
         "column": loc.search_column,
+        "columns": loc.search_columns,
         "embedding_column": embedding_column(loc),
         "metric": loc.metric,
         "algorithm": loc.algorithm,
@@ -541,7 +599,11 @@ fn show_lines(name: &str, loc: &indexes::LocatedIndex) -> Vec<String> {
             "table:            {}.{}.{}",
             loc.catalog, loc.schema, loc.table
         ),
-        format!("column:           {}", loc.search_column),
+        if loc.search_columns.len() > 1 {
+            format!("columns:          {}", loc.search_columns.join(", "))
+        } else {
+            format!("column:           {}", loc.search_column)
+        },
     ];
     if let Some(e) = embedding_column(loc) {
         lines.push(format!("embedding_column: {e}"));
@@ -787,15 +849,41 @@ pub fn run(
         return;
     }
     let table_fqn = format!("{}.{}.{}", loc.catalog, loc.schema, loc.table);
-    let sql = build_search_sql(
-        &loc.index_type,
-        &table_fqn,
-        &loc.search_column,
-        text,
-        select,
-        &loc.generated_columns,
-        limit,
-    );
+    let sql = if loc.index_type == "bm25" && loc.search_columns.len() > 1 {
+        // The merge identifies a row by all its columns, so it needs them.
+        let columns = table_columns(&Api::new(Some(workspace_id)), &loc);
+        if columns.is_empty() {
+            use crate::style::Stylize;
+            eprintln!(
+                "{}",
+                format!(
+                    "error: could not read the columns of {table_fqn} to search text index \
+                     '{name}' over its columns {}.",
+                    loc.search_columns.join(", ")
+                )
+                .red()
+            );
+            std::process::exit(1);
+        }
+        build_multi_column_bm25_sql(
+            &table_fqn,
+            &loc.search_columns,
+            text,
+            select,
+            &columns,
+            limit,
+        )
+    } else {
+        build_search_sql(
+            &loc.index_type,
+            &table_fqn,
+            &loc.search_column,
+            text,
+            select,
+            &loc.generated_columns,
+            limit,
+        )
+    };
     // Search generates HotSQL directly — never a foreign dialect.
     query::execute(
         &sql,
@@ -854,6 +942,7 @@ mod tests {
             table: "docs".into(),
             index_type: "vector".into(),
             search_column: "embedding".into(),
+            search_columns: vec!["embedding".into()],
             source_column: None,
             generated_columns: Vec::new(),
             status: "ready".into(),
@@ -903,6 +992,7 @@ mod tests {
         let loc = indexes::LocatedIndex {
             index_type: "bm25".into(),
             search_column: "body".into(),
+            search_columns: vec!["body".into()],
             metric: None,
             algorithm: None,
             probe_fraction: None,
@@ -999,6 +1089,7 @@ mod tests {
     fn ivf_embedding_located() -> indexes::LocatedIndex {
         indexes::LocatedIndex {
             search_column: "body".into(),
+            search_columns: vec!["body".into()],
             source_column: Some("body".into()),
             generated_columns: vec!["body_embedding".into()],
             ..ivf_located()
@@ -1036,6 +1127,7 @@ mod tests {
     fn ivf_text_search_escapes_the_text_and_quotes_an_odd_source_column() {
         let loc = indexes::LocatedIndex {
             search_column: "Body Text".into(),
+            search_columns: vec!["Body Text".into()],
             source_column: Some("Body Text".into()),
             generated_columns: vec!["Body Text_embedding".into()],
             ..ivf_located()
@@ -1401,6 +1493,104 @@ mod tests {
         assert!(
             sql.contains(r#"* EXCLUDE ("a_embedding", "b_embedding")"#),
             "sql: {sql}"
+        );
+    }
+
+    fn multi_column_text() -> indexes::LocatedIndex {
+        indexes::LocatedIndex {
+            index_type: "bm25".into(),
+            search_column: "title".into(),
+            search_columns: vec!["title".into(), "body".into()],
+            metric: None,
+            algorithm: None,
+            probe_fraction: None,
+            vector_precision: None,
+            nlist: None,
+            ..ivf_located()
+        }
+    }
+
+    #[test]
+    fn show_lists_every_column_of_a_multi_column_text_index() {
+        let loc = multi_column_text();
+        let lines = show_lines("docs_text", &loc);
+        assert!(
+            lines.contains(&"columns:          title, body".to_string()),
+            "{lines:?}"
+        );
+        assert!(!lines.iter().any(|l| l.starts_with("column:")), "{lines:?}");
+        let v = show_value("docs_text", &loc);
+        assert_eq!(v["column"], "title");
+        assert_eq!(v["columns"], serde_json::json!(["title", "body"]));
+    }
+
+    #[test]
+    fn show_keeps_the_single_column_line_for_one_column() {
+        let loc = indexes::LocatedIndex {
+            search_column: "body".into(),
+            search_columns: vec!["body".into()],
+            ..multi_column_text()
+        };
+        let lines = show_lines("docs_body", &loc);
+        assert!(
+            lines.contains(&"column:           body".to_string()),
+            "{lines:?}"
+        );
+        assert_eq!(
+            show_value("docs_body", &loc)["columns"],
+            serde_json::json!(["body"])
+        );
+    }
+
+    fn cols(names: &[&str]) -> Vec<String> {
+        names.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn multi_column_text_search_searches_each_column_and_keeps_each_rows_best_score() {
+        let sql = build_multi_column_bm25_sql(
+            "shop.public.docs",
+            &cols(&["title", "body"]),
+            "it's",
+            None,
+            &cols(&["id", "title", "Body Text"]),
+            5,
+        );
+        assert!(
+            sql.contains("bm25_search('shop.public.docs', 'title', 'it''s', 5)"),
+            "{sql}"
+        );
+        assert!(
+            sql.contains(
+                " UNION ALL SELECT * FROM bm25_search('shop.public.docs', 'body', 'it''s', 5)"
+            ),
+            "{sql}"
+        );
+        assert!(
+            sql.contains(r#"PARTITION BY "id", "title", "Body Text" ORDER BY score DESC"#),
+            "{sql}"
+        );
+        assert!(sql.contains("WHERE __hotdata_rank = 1"), "{sql}");
+        assert!(sql.starts_with("SELECT * FROM ("), "{sql}");
+        assert!(sql.ends_with("ORDER BY score DESC LIMIT 5"), "{sql}");
+    }
+
+    #[test]
+    fn multi_column_text_search_projects_like_a_single_column_search() {
+        let table = cols(&["id", "title", "body"]);
+        let columns = cols(&["title", "body"]);
+        let sql = build_multi_column_bm25_sql("c.s.t", &columns, "q", Some("id,title"), &table, 1);
+        assert!(sql.starts_with("SELECT id,title, score FROM ("), "{sql}");
+        let sql = build_multi_column_bm25_sql("c.s.t", &columns, "q", Some("id, score"), &table, 1);
+        assert!(sql.starts_with("SELECT id, score FROM ("), "{sql}");
+    }
+
+    #[test]
+    fn single_column_text_search_sql_is_unchanged() {
+        let sql = build_search_sql("bm25", "c.s.t", "body", "q", None, &[], 10);
+        assert_eq!(
+            sql,
+            "SELECT * FROM bm25_search('c.s.t', 'body', 'q') ORDER BY score DESC LIMIT 10"
         );
     }
 }
