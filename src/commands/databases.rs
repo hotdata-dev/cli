@@ -2938,13 +2938,13 @@ fn resolve_current_database(provided: Option<&str>, workspace_id: &str) -> Strin
     if let Some(id) = provided {
         return id.to_string();
     }
-    match crate::config::load_current_database(&crate::config::active_profile_key(), workspace_id) {
+    match crate::config::current_database(&crate::config::active_profile_key(), workspace_id) {
         Some(id) => id,
         None => {
             use crate::style::Stylize;
             eprintln!(
                 "{}",
-                "error: no current database set. Use 'hotdata databases use <id>' or pass a database id.".red()
+                "error: no current database set. Use 'hotdata databases use <id>', set HOTDATA_DATABASE, or pass a database id.".red()
             );
             std::process::exit(1);
         }

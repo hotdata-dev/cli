@@ -648,11 +648,12 @@ impl Api {
             record_scoped_workspace(ws);
         }
 
-        let database_id = std::env::var("HOTDATA_DATABASE").ok().or_else(|| {
-            workspace_id.and_then(|ws| {
-                crate::config::load_current_database(&crate::config::active_profile_key(), ws)
-            })
-        });
+        let database_id = match workspace_id {
+            Some(ws) => crate::config::current_database(&crate::config::active_profile_key(), ws),
+            None => std::env::var(crate::config::DATABASE_ENV)
+                .ok()
+                .filter(|v| !v.trim().is_empty()),
+        };
 
         Self::from_configuration(
             &api_url,
@@ -754,10 +755,6 @@ impl Api {
             workspace_id: workspace_id.map(String::from),
             database_id: database_id.map(String::from),
         }
-    }
-
-    pub fn workspace_id(&self) -> Option<&str> {
-        self.workspace_id.as_deref()
     }
 
     pub fn database_id(&self) -> Option<&str> {
