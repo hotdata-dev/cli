@@ -54,7 +54,7 @@ hotdata query "SELECT ..."
 ```
 
 - Quote mixed-case columns with double quotes (PostgreSQL dialect).
-- If the CLI returns a `query_run_id`, poll instead of re-running:
+- If `query` times out (5 minutes) it prints a `query_run_id`; poll instead of re-running:
 
   ```bash
   hotdata query status <query_run_id>
@@ -64,7 +64,14 @@ hotdata query "SELECT ..."
 
 ### 2. Materialize
 
-Land a smaller table in an **instant database** (parquet → `<database>.<schema>.<table>`):
+Land a smaller table in an **instant database**. From the base query's stored result (same database — the result must belong to the database it is loaded into):
+
+```bash
+RID=$(hotdata query "SELECT ..." -o id)   # waits until the result is ready
+hotdata databases load --database <db-id> --table revenue_slice --result-id "$RID"
+```
+
+Or into a separate database, from a parquet file:
 
 ```bash
 hotdata databases create --catalog chain_db   # prints the new id
@@ -72,7 +79,7 @@ hotdata databases use <id>                    # create does not switch
 hotdata databases load --catalog chain_db --table revenue_slice --file ./revenue_slice.parquet
 ```
 
-The table is then addressable as `chain_db.public.revenue_slice`. Confirm with `hotdata databases tables list`.
+The table is then addressable as `<catalog>.public.revenue_slice`. Confirm with `hotdata databases tables list`.
 
 ### 3. Chain query
 

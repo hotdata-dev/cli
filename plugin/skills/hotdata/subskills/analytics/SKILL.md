@@ -17,17 +17,19 @@ version: 0.50.0
 ## Execute SQL
 
 ```bash
-hotdata query "<sql>" [--workspace-id <workspace_id>] [--database <database>] [--dialect hotsql|duckdb|postgres|snowflake|clickhouse] [--param <name>=<value> ...] [--output table|json|csv]
-hotdata query status <query_run_id>
+hotdata query "<sql>" [--workspace-id <workspace_id>] [-d|--database <database>] [--dialect hotsql|duckdb|postgres|snowflake|clickhouse] [--param <name>=<value> ...] [--output table|json|csv|id]
+hotdata query [-d <database>] status <query_run_id>
 ```
 
 - **PostgreSQL dialect.** Quote mixed-case identifiers: `"CustomerName"`.
 - **`--dialect`** (default `hotsql`): write SQL in `duckdb`/`postgres`/`snowflake`/`clickhouse` and the server transpiles it to HotSQL before running (e.g. Snowflake `IFF(...)`, DuckDB `len(...)`, ClickHouse `countIf(...)`). Writes follow the same rules as `hotsql`.
-- **Writes:** `INSERT` (append only), `CREATE TABLE`, `CREATE TABLE AS SELECT`, and `DROP TABLE` run through `query` against the current database's own tables and return one row, `rows_affected`; `UPDATE`/`DELETE` are not supported in SQL yet (use keyed `hotdata databases load --mode update|delete|upsert`). Rules and refusals in the **`hotdata`** skill → Execute SQL Query.
+- **`--param name=value`** (repeatable) binds `$name` as a value — use it for any value that comes from user input or a report filter: `hotdata query 'SELECT region, sum(amount) FROM s.public.orders WHERE ts >= $since GROUP BY 1' --param since=2026-11-01T00:00:00Z`. In `--dialect clickhouse` write `{name:Type}` instead (`{since:DateTime}`); refused in `duckdb`/`postgres`/`snowflake`. Rules in the **`hotdata`** skill → Execute SQL Query.
+- **Writes:** `INSERT` (append only), `UPDATE … SET … [WHERE …]`, `DELETE FROM … [WHERE …]`, `CREATE TABLE`, `CREATE TABLE AS SELECT`, and `DROP TABLE` run through `query` against the current database's own tables and return one row, `rows_affected`. For bulk changes by key, keyed `hotdata databases load --mode update|delete|upsert` is the better tool. A table with a rollup refuses SQL `UPDATE`/`DELETE`. Rules and refusals in the **`hotdata`** skill → Execute SQL Query.
+- **Saved queries** (named, versioned SQL with declared `$name` parameters, run with new values each time) exist in the HTTP API only — there is no `hotdata` command for them. Calls: **`hotdata-search`** → Programmatic access (HTTP).
 - Use **`hotdata databases tables list`** for schema discovery — not `information_schema` via `query`.
 - Fully qualified names: `<catalog>.<schema>.<table>`, `<database>.<schema>.<table>`.
 - **Query scope:** every query runs inside one instant database (active or `--database`); it sees that database's own catalog plus whatever is **attached** to it only. To read another database's table, or **join your own table against one**, attach that database first: `hotdata databases attach <database>` — see **`hotdata`** skill → [Querying across databases](../../SKILL.md#querying-across-databases-attach). No instant database set → *"a database is required."*
-- Long-running queries may return `query_run_id` → poll with **`query status`** — exit `0` succeeded, `1` failed, `2` still running (poll again), `3` succeeded but the printed result is an incomplete/truncated preview. Do not re-run identical heavy SQL while polling.
+- Long-running queries: `query` waits up to 5 minutes, then exits `1` with `Check status with: hotdata query status <query_run_id>` → poll with **`query status`** — exit `0` succeeded, `1` failed, `2` still running (poll again), `3` succeeded but the printed result is an incomplete/truncated preview. Do not re-run identical heavy SQL while polling. There is no `--async` flag.
 - **Big result sets:** use `-o csv` or `-o json` — both stream the full persisted result with flat memory. `-o table` is a human view capped at 10,000 rows; past that the footer reads `N of TOTAL rows — INCOMPLETE PREVIEW` and the command exits `3`. Details in the **`hotdata`** skill → Execute SQL Query.
 - For **workspace-wide** joins and naming, load **context:DATAMODEL** when listed (`hotdata databases context list` → `show DATAMODEL`) — see **`hotdata`** skill.
 
@@ -84,13 +86,14 @@ hotdata databases results get <result_id> [-d <db-id>] [--workspace-id <workspac
    hotdata query status <query_run_id>   # if async
    ```
 
-2. **Materialize** into an instant database (parquet)
+2. **Materialize** into an instant database — straight from the query's stored result, no local file:
 
    ```bash
-   hotdata databases create --catalog analytics   # prints the new id
-   hotdata databases use <id>                     # create does not switch
-   hotdata databases load --catalog analytics --table slice --file ./slice.parquet
+   RID=$(hotdata query "SELECT ..." -o id)                 # waits until the result is ready
+   hotdata databases load --database <db-id> --table slice --result-id "$RID"
    ```
+
+   The result must belong to the database it is loaded into (the one the query ran in). To land it in another database, or from a file, use `--file ./slice.parquet` instead.
 
 3. **Chain query** — use the catalog-qualified name `<catalog>.public.<table>`:
 

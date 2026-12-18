@@ -14,6 +14,8 @@ The `hotdata` skill is always loaded first (auth and workspace setup). The three
 | Load csv/json/parquet files into an instant database | **`hotdata`** | `databases create` + `databases tables add` + `databases load` |
 | SQL analytics, aggregations, history, Chain | **`hotdata-analytics`** (`subskills/analytics/SKILL.md`) | `query`, `databases queries`, `databases results` |
 | BM25 / vector search, retrieval indexes | **`hotdata-search`** (`subskills/search/SKILL.md`) | `search`, `search create`, `search embeddings` |
+| Post JSON rows (spans, logs, events) without declaring columns | **`hotdata`** | `streams create`, `streams append`, `streams update` |
+| Pre-aggregate a time-series table | **`hotdata-analytics`** | `rollups create`, `rollups show` |
 | Geospatial / PostGIS-style SQL | **`hotdata-geospatial`** (`subskills/geospatial/SKILL.md`) | `query` with `ST_*`, WKB columns |
 
 | Concept | Where documented |
@@ -48,8 +50,8 @@ End-to-end checklists. Use the linked sections for command detail and guardrails
 
 **Skill:** **`hotdata-analytics`** (catalog via **`hotdata`**)
 
-1. [ ] Run base SQL: `hotdata query "SELECT …"` — poll `hotdata query status <id>` if async
-2. [ ] Materialize into an instant database: `hotdata databases create --catalog <alias> --table <name>`, then `hotdata databases use <id>` (create does not switch), then `hotdata databases load --catalog <alias> --table <name> --file ./….parquet`
+1. [ ] Run base SQL: `RID=$(hotdata query "SELECT …" -o id)` — if it times out, poll `hotdata query status <id>`
+2. [ ] Materialize: `hotdata databases load --database <db-id> --table <name> --result-id "$RID"` (same database the query ran in). For another database or a file: `hotdata databases create --catalog <alias>`, then `hotdata databases use <id>` (create does not switch), then `hotdata databases load --catalog <alias> --table <name> --file ./….parquet`
 3. [ ] Query with the catalog-qualified name `<alias>.public.<name>`
 4. [ ] Chain: `hotdata query "SELECT … FROM <alias>.public.<name> WHERE …"`
 5. [ ] Record stable chains in **context:DATAMODEL** when they should outlive the session
@@ -205,5 +207,5 @@ Use `hotdata databases tables list` for discovery; do not query `information_sch
 ## Cross-cutting
 
 - **Workspace:** Current workspace, or `--workspace-id` / `-w` for one command (including **`hotdata databases queries`**).
-- **Jobs:** `hotdata jobs list` / `jobs <id>` for async refreshes and index builds.
+- **Jobs:** `hotdata jobs list` / `jobs <id>` for async index builds, managed loads, and rollup builds.
 - **Discovery:** `hotdata databases tables list` — not `query` on `information_schema`.
