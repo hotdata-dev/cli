@@ -170,38 +170,29 @@ pub fn list(format: &str) {
         w.current = w.public_id == current_id;
     }
 
-    match format {
-        "json" => {
-            println!("{}", serde_json::to_string_pretty(&workspaces).unwrap());
+    crate::output::render(format, &workspaces, || {
+        if workspaces.is_empty() {
+            use crate::style::Stylize;
+            eprintln!("{}", "No workspaces found.".dark_grey());
+        } else {
+            let rows: Vec<Vec<String>> = workspaces
+                .iter()
+                .map(|w| {
+                    let marker = if w.current { "*" } else { "" };
+                    vec![
+                        marker.to_string(),
+                        w.public_id.clone(),
+                        w.name.clone(),
+                        w.provision_status.clone(),
+                    ]
+                })
+                .collect();
+            crate::output::table::print(
+                &["CURRENT", "PUBLIC_ID", "NAME", "PROVISION_STATUS"],
+                &rows,
+            );
         }
-        "yaml" => {
-            print!("{}", serde_yaml::to_string(&workspaces).unwrap());
-        }
-        "table" => {
-            if workspaces.is_empty() {
-                use crate::style::Stylize;
-                eprintln!("{}", "No workspaces found.".dark_grey());
-            } else {
-                let rows: Vec<Vec<String>> = workspaces
-                    .iter()
-                    .map(|w| {
-                        let marker = if w.current { "*" } else { "" };
-                        vec![
-                            marker.to_string(),
-                            w.public_id.clone(),
-                            w.name.clone(),
-                            w.provision_status.clone(),
-                        ]
-                    })
-                    .collect();
-                crate::output::table::print(
-                    &["CURRENT", "PUBLIC_ID", "NAME", "PROVISION_STATUS"],
-                    &rows,
-                );
-            }
-        }
-        _ => unreachable!(),
-    }
+    });
 }
 
 #[cfg(test)]

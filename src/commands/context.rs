@@ -188,28 +188,23 @@ pub fn list(workspace_id: &str, database_id: &str, prefix: Option<&str>, format:
         rows.retain(|c| c.name.starts_with(p));
     }
 
-    match format {
-        "json" => println!("{}", serde_json::to_string_pretty(&rows).unwrap()),
-        "yaml" => print!("{}", serde_yaml::to_string(&rows).unwrap()),
-        "table" => {
-            if rows.is_empty() {
-                eprintln!("{}", "No contexts found.".dark_grey());
-            } else {
-                let table_rows: Vec<Vec<String>> = rows
-                    .iter()
-                    .map(|c| {
-                        vec![
-                            c.name.clone(),
-                            crate::util::format_date(&c.updated_at),
-                            c.content.chars().count().to_string(),
-                        ]
-                    })
-                    .collect();
-                crate::output::table::print(&["NAME", "UPDATED", "CHARS"], &table_rows);
-            }
+    crate::output::render(format, &rows, || {
+        if rows.is_empty() {
+            eprintln!("{}", "No contexts found.".dark_grey());
+        } else {
+            let table_rows: Vec<Vec<String>> = rows
+                .iter()
+                .map(|c| {
+                    vec![
+                        c.name.clone(),
+                        crate::util::format_date(&c.updated_at),
+                        c.content.chars().count().to_string(),
+                    ]
+                })
+                .collect();
+            crate::output::table::print(&["NAME", "UPDATED", "CHARS"], &table_rows);
         }
-        _ => unreachable!(),
-    }
+    });
 }
 
 pub fn show(workspace_id: &str, database_id: &str, name: &str) {

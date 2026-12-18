@@ -65,32 +65,27 @@ pub fn list(
         })
         .collect();
     out.sort_by(|a, b| a.table.cmp(&b.table));
-    match format {
-        "json" => println!("{}", serde_json::to_string_pretty(&out).unwrap()),
-        "yaml" => print!("{}", serde_yaml::to_string(&out).unwrap()),
-        "table" => {
-            if out.is_empty() {
-                use crate::style::Stylize;
-                eprintln!("{}", "No tables found.".dark_grey());
-            } else {
-                let rows: Vec<Vec<String>> = out
-                    .iter()
-                    .map(|r| {
-                        vec![
-                            r.table.clone(),
-                            r.synced.to_string(),
-                            r.last_sync
-                                .as_deref()
-                                .map(crate::util::format_date)
-                                .unwrap_or_else(|| "-".to_string()),
-                        ]
-                    })
-                    .collect();
-                crate::output::table::print(&["TABLE", "SYNCED", "LAST_SYNC"], &rows);
-            }
+    crate::output::render(format, &out, || {
+        if out.is_empty() {
+            use crate::style::Stylize;
+            eprintln!("{}", "No tables found.".dark_grey());
+        } else {
+            let rows: Vec<Vec<String>> = out
+                .iter()
+                .map(|r| {
+                    vec![
+                        r.table.clone(),
+                        r.synced.to_string(),
+                        r.last_sync
+                            .as_deref()
+                            .map(crate::util::format_date)
+                            .unwrap_or_else(|| "-".to_string()),
+                    ]
+                })
+                .collect();
+            crate::output::table::print(&["TABLE", "SYNCED", "LAST_SYNC"], &rows);
         }
-        _ => unreachable!(),
-    }
+    });
 
     if has_more {
         use crate::style::Stylize;
@@ -202,31 +197,26 @@ pub fn show(workspace_id: &str, database: Option<&str>, table_ref: &str, format:
             .collect(),
     };
 
-    match format {
-        "json" => println!("{}", serde_json::to_string_pretty(&out).unwrap()),
-        "yaml" => print!("{}", serde_yaml::to_string(&out).unwrap()),
-        "table" => {
-            if out.columns.is_empty() {
-                use crate::style::Stylize;
-                eprintln!("{}", "No columns found.".dark_grey());
-            } else {
-                let rows: Vec<Vec<String>> = out
-                    .columns
-                    .iter()
-                    .map(|c| {
-                        vec![
-                            out.table.clone(),
-                            c.name.clone(),
-                            c.data_type.clone(),
-                            c.nullable.to_string(),
-                        ]
-                    })
-                    .collect();
-                crate::output::table::print(&["TABLE", "COLUMN", "DATA_TYPE", "NULLABLE"], &rows);
-                use crate::style::Stylize;
-                eprintln!("{}", format!("layout: {}", out.layout).dark_grey());
-            }
+    crate::output::render(format, &out, || {
+        if out.columns.is_empty() {
+            use crate::style::Stylize;
+            eprintln!("{}", "No columns found.".dark_grey());
+        } else {
+            let rows: Vec<Vec<String>> = out
+                .columns
+                .iter()
+                .map(|c| {
+                    vec![
+                        out.table.clone(),
+                        c.name.clone(),
+                        c.data_type.clone(),
+                        c.nullable.to_string(),
+                    ]
+                })
+                .collect();
+            crate::output::table::print(&["TABLE", "COLUMN", "DATA_TYPE", "NULLABLE"], &rows);
+            use crate::style::Stylize;
+            eprintln!("{}", format!("layout: {}", out.layout).dark_grey());
         }
-        _ => unreachable!(),
-    }
+    });
 }

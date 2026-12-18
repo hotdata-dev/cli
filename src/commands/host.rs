@@ -264,25 +264,21 @@ fn host_rows(config_file: &config::ConfigFile) -> Vec<HostRow> {
 fn list(output: &str) {
     let config_file = read_config_or_exit();
     let rows = host_rows(&config_file);
-    match output {
-        "json" => println!("{}", serde_json::to_string_pretty(&rows).unwrap()),
-        "yaml" => print!("{}", serde_yaml::to_string(&rows).unwrap()),
-        _ => {
-            let table: Vec<Vec<String>> = rows
-                .iter()
-                .map(|r| {
-                    vec![
-                        if r.current { "*" } else { "" }.to_string(),
-                        r.name.clone(),
-                        r.api_url.clone(),
-                        r.app_url.clone().unwrap_or_else(|| "-".to_string()),
-                    ]
-                })
-                .collect();
-            crate::output::table::print(&["CURRENT", "NAME", "API_URL", "APP_URL"], &table);
-            note_env_override(&config::resolve_active_host(&config_file));
-        }
-    }
+    crate::output::render(output, &rows, || {
+        let table: Vec<Vec<String>> = rows
+            .iter()
+            .map(|r| {
+                vec![
+                    if r.current { "*" } else { "" }.to_string(),
+                    r.name.clone(),
+                    r.api_url.clone(),
+                    r.app_url.clone().unwrap_or_else(|| "-".to_string()),
+                ]
+            })
+            .collect();
+        crate::output::table::print(&["CURRENT", "NAME", "API_URL", "APP_URL"], &table);
+        note_env_override(&config::resolve_active_host(&config_file));
+    });
 }
 
 #[cfg(test)]
