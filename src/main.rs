@@ -185,13 +185,7 @@ fn main() {
                 Some(AuthCommands::Status) => auth::status(),
                 Some(AuthCommands::Logout) => auth::logout(),
                 None => {
-                    use clap::CommandFactory;
-                    let mut cmd = Cli::command();
-                    cmd.build();
-                    cmd.find_subcommand_mut("auth")
-                        .unwrap()
-                        .print_help()
-                        .unwrap();
+                    print_help_for(&["auth"]);
                 }
             },
             Commands::Query {
@@ -218,13 +212,7 @@ fn main() {
                             params,
                         ),
                         None => {
-                            use clap::CommandFactory;
-                            let mut cmd = Cli::command();
-                            cmd.build();
-                            cmd.find_subcommand_mut("query")
-                                .unwrap()
-                                .print_help()
-                                .unwrap();
+                            print_help_for(&["query"]);
                         }
                     },
                 }
@@ -482,15 +470,7 @@ fn main() {
                                             group_output.as_deref().unwrap_or("table"),
                                         )
                                     } else {
-                                        use clap::CommandFactory;
-                                        let mut cmd = Cli::command();
-                                        cmd.build();
-                                        cmd.find_subcommand_mut("databases")
-                                            .expect("databases subcommand not found")
-                                            .find_subcommand_mut("tables")
-                                            .expect("tables subcommand not found")
-                                            .print_help()
-                                            .expect("failed to print help");
+                                        print_help_for(&["databases", "tables"]);
                                     }
                                 }
                             }
@@ -559,15 +539,7 @@ fn main() {
                                     params,
                                 ),
                                 None => {
-                                    use clap::CommandFactory;
-                                    let mut cmd = Cli::command();
-                                    cmd.build();
-                                    cmd.find_subcommand_mut("databases")
-                                        .unwrap()
-                                        .find_subcommand_mut("query")
-                                        .unwrap()
-                                        .print_help()
-                                        .unwrap();
+                                    print_help_for(&["databases", "query"]);
                                 }
                             },
                         },
@@ -595,15 +567,7 @@ fn main() {
                                         &output,
                                     ),
                                     None => {
-                                        use clap::CommandFactory;
-                                        let mut cmd = Cli::command();
-                                        cmd.build();
-                                        cmd.find_subcommand_mut("databases")
-                                            .unwrap()
-                                            .find_subcommand_mut("queries")
-                                            .unwrap()
-                                            .print_help()
-                                            .unwrap();
+                                        print_help_for(&["databases", "queries"]);
                                     }
                                 }
                             }
@@ -633,26 +597,12 @@ fn main() {
                                     results::get(&id, &workspace_id, database.as_deref(), &output)
                                 }
                                 None => {
-                                    use clap::CommandFactory;
-                                    let mut cmd = Cli::command();
-                                    cmd.build();
-                                    cmd.find_subcommand_mut("databases")
-                                        .unwrap()
-                                        .find_subcommand_mut("results")
-                                        .unwrap()
-                                        .print_help()
-                                        .unwrap();
+                                    print_help_for(&["databases", "results"]);
                                 }
                             },
                         },
                         None => {
-                            use clap::CommandFactory;
-                            let mut cmd = Cli::command();
-                            cmd.build();
-                            cmd.find_subcommand_mut("databases")
-                                .unwrap()
-                                .print_help()
-                                .unwrap();
+                            print_help_for(&["databases"]);
                         }
                     }
                 }
@@ -685,13 +635,7 @@ fn main() {
                             &output,
                         ),
                         None => {
-                            use clap::CommandFactory;
-                            let mut cmd = Cli::command();
-                            cmd.build();
-                            cmd.find_subcommand_mut("jobs")
-                                .unwrap()
-                                .print_help()
-                                .unwrap();
+                            print_help_for(&["jobs"]);
                         }
                     }
                 }
@@ -746,13 +690,7 @@ fn main() {
                             std::process::exit(2);
                         }
                         (None, _) => {
-                            use clap::CommandFactory;
-                            let mut cmd = Cli::command();
-                            cmd.build();
-                            cmd.find_subcommand_mut("search")
-                                .unwrap()
-                                .print_help()
-                                .unwrap();
+                            print_help_for(&["search"]);
                         }
                     },
                 }
@@ -826,6 +764,21 @@ fn main() {
             },
         },
     }
+}
+
+/// Print the help of the subcommand at `path` (e.g. `["databases", "tables"]`)
+/// — what a group prints when it is run with no subcommand.
+fn print_help_for(path: &[&str]) {
+    use clap::CommandFactory;
+    let mut cmd = Cli::command();
+    cmd.build();
+    let mut sub = &mut cmd;
+    for name in path {
+        sub = sub
+            .find_subcommand_mut(name)
+            .unwrap_or_else(|| panic!("{name} subcommand not found"));
+    }
+    sub.print_help().unwrap();
 }
 
 pub fn get_styles() -> clap::builder::Styles {
