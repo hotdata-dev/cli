@@ -917,6 +917,19 @@ pub fn resolve_database_flag(api: &Api, key: &str) -> String {
     resolve_database_preferring_active(api, key).id
 }
 
+/// The database a command addresses: `--database`, else the current one
+/// (`HOTDATA_DATABASE`, or the one set with `databases use`). Exits when
+/// there is neither.
+pub fn resolve_database_or_current(api: &Api, flag: Option<&str>) -> String {
+    match flag.or(api.database_id()) {
+        Some(key) => resolve_database_flag(api, key),
+        None => crate::output::fail(
+            "no database: pass --database <id>, or set a current database with \
+             `hotdata databases use <id>`",
+        ),
+    }
+}
+
 fn schema_name(schema: Option<&str>) -> &str {
     schema.unwrap_or(DEFAULT_SCHEMA)
 }

@@ -549,6 +549,20 @@ fn humanize_error_code(code: &str) -> String {
     }
 }
 
+/// An id as a path segment. Ids are opaque tokens; anything else (a table
+/// name, say) is refused with `'{id}' is not a {what}; {hint}` rather than
+/// sent.
+pub fn checked_id<'a>(id: &'a str, what: &str, hint: &str) -> &'a str {
+    if id.is_empty()
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        crate::output::fail(&format!("'{id}' is not a {what}; {hint}"));
+    }
+    id
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

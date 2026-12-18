@@ -4,6 +4,7 @@
 //! login session and workspace state. `prod` is built in.
 
 use crate::config::{self, ActiveHost, Host, HostEntry};
+use crate::output::fail;
 use crate::style::Stylize;
 use serde::Serialize;
 
@@ -58,13 +59,8 @@ pub fn dispatch(command: Option<HostCommands>) {
     }
 }
 
-fn fail(msg: impl std::fmt::Display) -> ! {
-    eprintln!("{}", format!("error: {msg}").red());
-    std::process::exit(1);
-}
-
 fn read_config_or_exit() -> config::ConfigFile {
-    config::read_config().unwrap_or_else(|e| fail(e))
+    config::read_config().unwrap_or_else(|e| fail(&e.to_string()))
 }
 
 /// Check a user-supplied URL has an http(s) scheme. The CLI never guesses one.
@@ -112,10 +108,10 @@ fn parse_add(
 }
 
 fn add(url: &str, app_url: Option<&str>, name: Option<&str>) {
-    let (name, entry) = parse_add(url, app_url, name).unwrap_or_else(|e| fail(e));
+    let (name, entry) = parse_add(url, app_url, name).unwrap_or_else(|e| fail(&e.to_string()));
     let login = entry.app_url.is_some();
     let api_url = entry.api_url.clone();
-    config::add_host(&name, entry).unwrap_or_else(|e| fail(e));
+    config::add_host(&name, entry).unwrap_or_else(|e| fail(&e.to_string()));
     println!("{}", format!("Added host {name} ({api_url}).").green());
     if !login {
         println!(
@@ -131,7 +127,7 @@ fn add(url: &str, app_url: Option<&str>, name: Option<&str>) {
 }
 
 fn use_host(name: &str) {
-    config::set_default_host(name).unwrap_or_else(|e| fail(e));
+    config::set_default_host(name).unwrap_or_else(|e| fail(&e.to_string()));
     let config_file = read_config_or_exit();
     let host = config::default_host(&config_file);
     println!(
@@ -142,7 +138,7 @@ fn use_host(name: &str) {
 }
 
 fn remove(name: &str) {
-    let was_default = config::remove_host(name).unwrap_or_else(|e| fail(e));
+    let was_default = config::remove_host(name).unwrap_or_else(|e| fail(&e.to_string()));
     println!("{}", format!("Removed host {name}.").green());
     if was_default {
         println!(

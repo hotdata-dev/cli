@@ -538,6 +538,13 @@ pub(crate) fn sdk_base_path(api_url: &str) -> String {
 /// resolved bearer. Generated SDK ops inject the api_key headers themselves; the
 /// raw seam helpers ([`Api::get_json`] etc.) bypass the generated client, so
 /// they funnel through this one place rather than repeating the block per verb.
+/// Parse a raw seam response body, mapping a parse failure to the same
+/// `error parsing response` transport error every raw caller reports.
+pub fn parse_json<T: serde::de::DeserializeOwned>(body: &str) -> Result<T, ApiError> {
+    serde_json::from_str(body)
+        .map_err(|e| ApiError::Transport(format!("error parsing response: {e}")))
+}
+
 async fn apply_seam_headers(
     mut req: reqwest::RequestBuilder,
     cfg: &Configuration,
@@ -917,8 +924,24 @@ impl Api {
         if !status.is_success() {
             return Err(ApiError::Status { status, body });
         }
-        serde_json::from_str(&body)
-            .map_err(|e| ApiError::Transport(format!("error parsing response: {e}")))
+        parse_json(&body)
+    }
+
+    /// [`send_raw`](Self::send_raw) with a status check: a non-success status
+    /// is an error carrying the server's body, success returns the body text.
+    pub fn send_checked(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<&serde_json::Value>,
+    ) -> Result<String, ApiError> {
+        let (status, _, text) = self.send_raw(method, path, query, body, None)?;
+        if status.is_success() {
+            Ok(text)
+        } else {
+            Err(ApiError::Status { status, body: text })
+        }
     }
 
     /// Issue an authenticated `POST {base}/v1{path}` with a JSON body through
