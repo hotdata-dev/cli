@@ -102,34 +102,32 @@ unsafe extern "C" {
     fn atexit(callback: extern "C" fn()) -> i32;
 }
 
-/// Exit quietly with status 0 when stdout's reader goes away
-/// (`hotdata databases list | head -1`).
+/// Let a closed stdout end the process by SIGPIPE, like git and coreutils
+/// (`hotdata databases list | head -1`; the shell reports status 141).
 ///
 /// Rust starts every program with SIGPIPE ignored, so a write to a closed pipe
 /// returns EPIPE instead — and `println!` panics on it ("failed printing to
 /// stdout: Broken pipe"). Output is written from many places (`println!`,
 /// tables, clap_complete, the streamed query writer), so this is handled once,
-/// at the signal: the write that hits the closed pipe ends the process right
-/// there. Exit 0 rather than the shell's 141 matches ripgrep and fd, and keeps
-/// `set -o pipefail` scripts that truncate output with `head` passing.
+/// at the signal: restoring the default disposition makes the kernel end the
+/// process at the write that hits the closed pipe, with no message. Being
+/// killed by SIGPIPE (141) rather than exiting 0 is the Unix convention, and
+/// it lets `set -o pipefail` show that a writing command was cut short.
 ///
 /// Sockets never raise SIGPIPE (std, mio and hyper all set
-/// MSG_NOSIGNAL / SO_NOSIGPIPE), so only a closed stdout/stderr pipe lands
-/// here. `_exit` is async-signal-safe; the skipped `atexit` footer prints only
-/// when stdout is a terminal, which it is not here.
+/// MSG_NOSIGNAL / SO_NOSIGPIPE), so only a closed stdout/stderr pipe ends the
+/// process this way. The skipped `atexit` footer prints only when stdout is a
+/// terminal, which it is not here.
 #[cfg(unix)]
-fn exit_quietly_on_broken_pipe() {
+fn restore_default_sigpipe() {
     use std::ffi::c_int;
     unsafe extern "C" {
         fn signal(signum: c_int, handler: usize) -> usize;
-        fn _exit(status: c_int) -> !;
     }
     // Same value on Linux and macOS (the release targets) and the BSDs.
     const SIGPIPE: c_int = 13;
-    extern "C" fn on_sigpipe(_: c_int) {
-        unsafe { _exit(0) }
-    }
-    unsafe { signal(SIGPIPE, on_sigpipe as extern "C" fn(c_int) as usize) };
+    const SIG_DFL: usize = 0;
+    unsafe { signal(SIGPIPE, SIG_DFL) };
 }
 
 extern "C" fn print_database_footer() {
@@ -153,7 +151,7 @@ extern "C" fn print_database_footer() {
 
 fn main() {
     #[cfg(unix)]
-    exit_quietly_on_broken_pipe();
+    restore_default_sigpipe();
 
     // Register before `Cli::parse`, since `--help` / `--version` exit
     // from inside the parser. Safety: `atexit` is async-signal-safe;
