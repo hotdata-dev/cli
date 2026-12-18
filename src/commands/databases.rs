@@ -4,6 +4,64 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 /// Subcommands for `hotdata databases`.
+/// Where a load reads its rows from and how it applies them — shared by
+/// `databases load` and `databases tables load`, flattened last into each so
+/// their `--help` keeps the same order.
+#[derive(clap::Args)]
+pub struct LoadSourceArgs {
+    /// Path to a local file to upload and load (csv, json, or parquet)
+    #[arg(long, conflicts_with_all = ["upload_id", "url", "result_id"])]
+    pub file: Option<String>,
+
+    /// URL of a remote file to download and load (csv, json, or parquet)
+    #[arg(long, conflicts_with_all = ["file", "upload_id", "result_id"])]
+    pub url: Option<String>,
+
+    /// Use a previously staged upload ID from `POST /v1/uploads` instead of uploading
+    #[arg(long, conflicts_with_all = ["file", "url", "result_id"])]
+    pub upload_id: Option<String>,
+
+    /// Load a saved query result by id (e.g. `--result-id rslt…`, from
+    /// `hotdata databases results` or a query's `[result-id: …]` footer) instead of a
+    /// file. The result must belong to the target database — the one it was
+    /// queried in.
+    #[arg(long, conflicts_with_all = ["file", "url", "upload_id"])]
+    pub result_id: Option<String>,
+
+    /// Append rows to the table instead of replacing it (default: replace).
+    /// Shorthand for `--mode append`.
+    #[arg(long, conflicts_with = "mode")]
+    pub append: bool,
+
+    /// How the upload is applied to the table (default: replace).
+    /// `delete`, `update`, and `upsert` match existing rows by the table's
+    /// key — declare one with `databases tables add --key`, or name it here
+    /// with `--key`.
+    #[arg(long, value_parser = ["replace", "append", "delete", "update", "upsert"])]
+    pub mode: Option<String>,
+
+    /// Format of the uploaded file: csv, json, or parquet. Detected from
+    /// the file's extension when omitted; pass it when the extension is
+    /// absent or misleading. json reads an array of objects, a
+    /// pretty-printed document, or one object per line. Not valid with
+    /// `--result-id`, which is always parquet.
+    #[arg(long, value_parser = ["csv", "json", "parquet"], conflicts_with = "result_id")]
+    pub format: Option<String>,
+
+    /// Key column for a `delete`/`update`/`upsert` load, repeatable for a
+    /// composite key (`--key tenant --key id`). Defaults to the key the
+    /// table was declared with.
+    #[arg(long = "key")]
+    pub key: Vec<String>,
+
+    /// Seconds to keep retrying while another load holds the table
+    /// (default 60; 0 fails immediately). Concurrent loads into one table
+    /// are serialised server-side, and a busy table answers 409
+    /// `RESOURCE_LOCKED` with a `Retry-After` the CLI honours.
+    #[arg(long = "retry-timeout", default_value = "60")]
+    pub retry_timeout: u64,
+}
+
 #[derive(clap::Subcommand)]
 pub enum DatabasesCommands {
     /// List instant databases in the workspace
@@ -221,57 +279,8 @@ pub enum DatabasesCommands {
         #[arg(long)]
         table: String,
 
-        /// Path to a local file to upload and load (csv, json, or parquet)
-        #[arg(long, conflicts_with_all = ["upload_id", "url", "result_id"])]
-        file: Option<String>,
-
-        /// URL of a remote file to download and load (csv, json, or parquet)
-        #[arg(long, conflicts_with_all = ["file", "upload_id", "result_id"])]
-        url: Option<String>,
-
-        /// Use a previously staged upload ID from `POST /v1/uploads` instead of uploading
-        #[arg(long, conflicts_with_all = ["file", "url", "result_id"])]
-        upload_id: Option<String>,
-
-        /// Load a saved query result by id (e.g. `--result-id rslt…`, from
-        /// `hotdata databases results` or a query's `[result-id: …]` footer) instead of a
-        /// file. The result must belong to the target database — the one it was
-        /// queried in.
-        #[arg(long, conflicts_with_all = ["file", "url", "upload_id"])]
-        result_id: Option<String>,
-
-        /// Append rows to the table instead of replacing it (default: replace).
-        /// Shorthand for `--mode append`.
-        #[arg(long, conflicts_with = "mode")]
-        append: bool,
-
-        /// How the upload is applied to the table (default: replace).
-        /// `delete`, `update`, and `upsert` match existing rows by the table's
-        /// key — declare one with `databases tables add --key`, or name it here
-        /// with `--key`.
-        #[arg(long, value_parser = ["replace", "append", "delete", "update", "upsert"])]
-        mode: Option<String>,
-
-        /// Format of the uploaded file: csv, json, or parquet. Detected from
-        /// the file's extension when omitted; pass it when the extension is
-        /// absent or misleading. json reads an array of objects, a
-        /// pretty-printed document, or one object per line. Not valid with
-        /// `--result-id`, which is always parquet.
-        #[arg(long, value_parser = ["csv", "json", "parquet"], conflicts_with = "result_id")]
-        format: Option<String>,
-
-        /// Key column for a `delete`/`update`/`upsert` load, repeatable for a
-        /// composite key (`--key tenant --key id`). Defaults to the key the
-        /// table was declared with.
-        #[arg(long = "key")]
-        key: Vec<String>,
-
-        /// Seconds to keep retrying while another load holds the table
-        /// (default 60; 0 fails immediately). Concurrent loads into one table
-        /// are serialised server-side, and a busy table answers 409
-        /// `RESOURCE_LOCKED` with a `Retry-After` the CLI honours.
-        #[arg(long = "retry-timeout", default_value = "60")]
-        retry_timeout: u64,
+        #[command(flatten)]
+        source: LoadSourceArgs,
     },
 
     /// Manage tables inside an instant database
@@ -480,57 +489,8 @@ pub enum DatabaseTablesCommands {
         #[arg(long, default_value = "public")]
         schema: String,
 
-        /// Path to a local file to upload and load (csv, json, or parquet)
-        #[arg(long, conflicts_with_all = ["upload_id", "url", "result_id"])]
-        file: Option<String>,
-
-        /// URL of a remote file to download and load (csv, json, or parquet)
-        #[arg(long, conflicts_with_all = ["file", "upload_id", "result_id"])]
-        url: Option<String>,
-
-        /// Use a previously staged upload ID from `POST /v1/uploads` instead of uploading
-        #[arg(long, conflicts_with_all = ["file", "url", "result_id"])]
-        upload_id: Option<String>,
-
-        /// Load a saved query result by id (e.g. `--result-id rslt…`, from
-        /// `hotdata databases results` or a query's `[result-id: …]` footer) instead of a
-        /// file. The result must belong to the target database — the one it was
-        /// queried in.
-        #[arg(long, conflicts_with_all = ["file", "url", "upload_id"])]
-        result_id: Option<String>,
-
-        /// Append rows to the table instead of replacing it (default: replace).
-        /// Shorthand for `--mode append`.
-        #[arg(long, conflicts_with = "mode")]
-        append: bool,
-
-        /// How the upload is applied to the table (default: replace).
-        /// `delete`, `update`, and `upsert` match existing rows by the table's
-        /// key — declare one with `databases tables add --key`, or name it here
-        /// with `--key`.
-        #[arg(long, value_parser = ["replace", "append", "delete", "update", "upsert"])]
-        mode: Option<String>,
-
-        /// Format of the uploaded file: csv, json, or parquet. Detected from
-        /// the file's extension when omitted; pass it when the extension is
-        /// absent or misleading. json reads an array of objects, a
-        /// pretty-printed document, or one object per line. Not valid with
-        /// `--result-id`, which is always parquet.
-        #[arg(long, value_parser = ["csv", "json", "parquet"], conflicts_with = "result_id")]
-        format: Option<String>,
-
-        /// Key column for a `delete`/`update`/`upsert` load, repeatable for a
-        /// composite key (`--key tenant --key id`). Defaults to the key the
-        /// table was declared with.
-        #[arg(long = "key")]
-        key: Vec<String>,
-
-        /// Seconds to keep retrying while another load holds the table
-        /// (default 60; 0 fails immediately). Concurrent loads into one table
-        /// are serialised server-side, and a busy table answers 409
-        /// `RESOURCE_LOCKED` with a `Retry-After` the CLI honours.
-        #[arg(long = "retry-timeout", default_value = "60")]
-        retry_timeout: u64,
+        #[command(flatten)]
+        source: LoadSourceArgs,
     },
 
     /// Delete a table from an instant database
@@ -3080,22 +3040,22 @@ pub fn tables_list(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn tables_load(
     workspace_id: &str,
     database: Option<&str>,
     table: &str,
     schema: Option<&str>,
-    file: Option<&str>,
-    url: Option<&str>,
-    upload_id: Option<&str>,
-    result_id: Option<&str>,
-    append: bool,
-    mode: Option<&str>,
-    format: Option<&str>,
-    key: &[String],
-    retry_timeout_secs: u64,
+    source: &LoadSourceArgs,
 ) {
+    let file = source.file.as_deref();
+    let url = source.url.as_deref();
+    let upload_id = source.upload_id.as_deref();
+    let result_id = source.result_id.as_deref();
+    let append = source.append;
+    let mode = source.mode.as_deref();
+    let format = source.format.as_deref();
+    let key: &[String] = &source.key;
+    let retry_timeout_secs = source.retry_timeout;
     use crate::style::Stylize;
 
     // `--append` predates `--mode` and stays supported; clap keeps them mutually
