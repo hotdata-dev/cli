@@ -82,10 +82,10 @@ For **small** schemas (e.g. ≤5 tables in a domain), a short **ASCII diagram** 
 
 ## 5. Search and index awareness
 
-Inventory indexes (whole workspace or filtered):
+Inventory indexes (current database, `-d <db-id>`, or the whole workspace when neither is set):
 
 ```bash
-hotdata search list [-w <workspace_id>]
+hotdata search list [-d <db-id>] [-w <workspace_id>]
 hotdata search list [--schema <schema>] [--table <table>] [-w <workspace_id>]
 ```
 
@@ -95,7 +95,7 @@ Per table when you only need one:
 hotdata search list --schema <schema> --table <table> [-w <workspace_id>]
 ```
 
-Instant-database indexes are included in the no-flag whole-workspace `search list` (shown as `<catalog>.<schema>.<table>`, using the database's own catalog); narrow to one with `--schema` / `--table` as above.
+`search list` reads the current database (or `-d`); only with no current database and no `-d` does it scan every instant database in the workspace. Tables show as `<catalog>.<schema>.<table>`, using the database's own catalog; narrow with `--schema` / `--table` as above.
 
 Note:
 

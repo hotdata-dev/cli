@@ -49,7 +49,7 @@ hotdata search "<query>" --in <name>
 
 ## Search in SQL
 
-`hotdata search` only runs one fixed query shape. For filters, joins, hybrid ranking or server-side use, write the SQL yourself and run it with `hotdata query` (or the HTTP API, below). The examples use `db.s.chunks(id, doc_id, court, text)` with an embedding-backed vector index on `text`, `db.s.chunks_text`, a copy of the same rows with a text index on `text` (see **Hybrid search** for why it is a separate table), and `db.s.docs(id, title)`.
+`hotdata search` only runs one fixed query shape. For filters, joins, hybrid ranking or server-side use, write the SQL yourself and run it with `hotdata query` (or the HTTP API, below). Filter values can be bound with `--param` (`WHERE court = $court`), but the **search text cannot**: a parameter is refused as an argument of `bm25_search`, `vector_search` or `vector_distance`/the distance functions — write the text into the SQL (escape `'` as `''`). The examples use `db.s.chunks(id, doc_id, court, text)` with an embedding-backed vector index on `text`, `db.s.chunks_text`, a copy of the same rows with a text index on `text` (see **Hybrid search** for why it is a separate table), and `db.s.docs(id, title)`.
 
 ### `bm25_search` output
 
@@ -136,26 +136,28 @@ curl -s https://api.hotdata.dev/v1/query \
   -d '{"sql": "SELECT id, text, score FROM bm25_search('\''db.s.chunks_text'\'', '\''text'\'', '\''fiduciary duty'\'') ORDER BY score DESC LIMIT 10"}'
 ```
 
+- **Parameters:** send `"params": {"court": "NY"}` with `$court` in the SQL (`--param` in the CLI); same rules — not inside the search functions' arguments. With `"dialect": "clickhouse"` they are `{name:Type}`; `duckdb`/`postgres`/`snowflake` take none.
 - **Headers:** `Authorization: Bearer <api key>` and `X-Workspace-Id` always. An instant database's tables also need the database: send `X-Database-Id: <database_id>`, or `"database_id"` in the body (if both are set they must match).
 - **Response:** `{"query_run_id", "result_id", "columns", "nullable", "rows", "row_count", "preview_row_count", "total_row_count", "truncated", "execution_time_ms"}`. A large result comes back as a bounded preview with `truncated: true`; fetch the rest with `GET /v1/results/{result_id}`. Add `"async": true` (optionally `"async_after_ms": 1000`–`30000`) to get a query run id for a long query instead, and poll `GET /v1/query-runs/{id}`.
 - **`/v1/query-runs/{id}` and `/v1/results/{id}` need the `X-Database-Id` header**, even when the query itself was scoped with the body field, so prefer the header.
 - **SDKs:** the generated SDK operations send `X-Workspace-Id` but not `X-Database-Id`. Add the header as an extra request header (or pass `database_id` in the query body, which covers `POST /v1/query` only).
+- **Saved queries (HTTP only — no `hotdata` command):** `POST /v1/queries` with `{"name", "sql", "params": [{"name": "court", "type": "string", "default": "NY"}]}` saves a named, versioned query whose `$name` parameters are declared (`type`: `string`, `int`, `float`, `bool`, `timestamp`, `date`, `interval`). Run it with `POST /v1/queries/{id}/execute`, header `X-Database-Id`, body `{"params": {"court": "CA"}, "version": 2}` (both optional; a left-out param takes its default). Same response as `/v1/query`; write statements are refused.
 - There is no separate search endpoint: `hotdata search` builds a `bm25_search(...) ORDER BY score DESC LIMIT k` or `vector_distance(...) AS dist … ORDER BY dist LIMIT k` query and sends it here, so send the same SQL.
 
 ---
 
 ## Indexes (text and vector)
 
-Indexes are an **instant-database** concept, and belong to the database's own tables — an attached database is read-only, so index its tables there rather than here. Create names the index (positional) and attaches to a table via `--from` — `catalog.schema.table` (the database's own catalog), or `schema.table` with a current database set. `list` narrows to `-d/--database <database>`, else the **current database** when one is set; without either it scans the whole workspace. `show`/`remove` resolve the index by name in the current database (or `--database <database>`).
+Indexes are an **instant-database** concept, and belong to the database's own tables — an attached database is read-only, so index its tables there rather than here. Create names the index (positional; optional — omitted, it is derived as `<table>_<column>_<type>`, e.g. `orders_created_at_sorted`) and attaches to a table via `--from` — `catalog.schema.table` (the database's own catalog), or `schema.table` with a current database set. `list` narrows to `-d/--database <database>`, else the **current database** when one is set; without either it scans the whole workspace. `show`/`remove` resolve the index by name in the current database (or `--database <database>`).
 
 ```bash
 # List — -d/--database <database>, else the current database, else whole-workspace scan
 hotdata search list [-d <db-id>] [--schema <schema>] [--table <table>] \
   [--workspace-id <ws>] [--output table|json|yaml]
 
-# Create — index name is positional; --from is an instant database's table
+# Create — index name is positional (optional); --from is an instant database's table
 # (catalog.schema.table, or schema.table in -d/--database or the current database)
-hotdata search create <name> --type text|vector --from <catalog.schema.table> \
+hotdata search create [<name>] --type text|vector --from <catalog.schema.table> \
   --column <col> [-d <db-id>] \
   [--metric l2|cosine|dot] [--async] \
   [--algorithm hnsw|ivf] [--nlist <n>] [--probe-fraction <f>] \
