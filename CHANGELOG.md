@@ -1,3 +1,18 @@
+## [0.50.0] - 2026-12-18
+
+### 🚀 Features
+
+- *(search)* Accept -o/--output json|yaml on search create (#377)
+
+### 🐛 Bug Fixes
+
+- *(ci)* Use the renamed cli repo in the Homebrew app token request (#414)
+- *(query)* `query -o id` waits until the result is ready before printing the id (#374)
+- Explain bare 'Not Found' while a workspace is still provisioning (#376)
+
+### 📚 Documentation
+
+- *(skill/search)* Document search in SQL — bm25 output, filtered vector, RRF, latency, HTTP (#378)
 ## [0.49.0] - 2026-12-18
 
 ### 🚀 Features
