@@ -88,13 +88,12 @@ LIMIT 10
 - **Keep the index-served step to one table:** `SELECT … vector_distance(...) AS dist FROM <indexed table> [WHERE <its columns>] ORDER BY dist LIMIT k`. Anything else under that `ORDER BY` (a `JOIN`, a subquery filter, a filter on another table) is not served by the index. It falls back to exact distances over every row, which is correct but slow on a large table. `vector_distance` written directly over a join may not resolve at all. Do the ANN step in a CTE or subquery, as above, and join its result.
 - **Filter on a joined table?** Copy the column onto the indexed table, or over-fetch in the CTE (`LIMIT 200`) and filter after the join, accepting that fewer than `k` rows may survive.
 - **`ivf`:** name the columns to return. An `ivf` index cannot serve a query that returns the vector column (`SELECT *` and `* EXCLUDE (...)` included).
-- **Check the plan** with `hotdata query 'EXPLAIN <the SQL>'`. An index-served `hnsw` search shows `USearchExec`. If the plan shows a full scan of the table instead, the index is not being used.
+- **Check the plan** with `EXPLAIN`, written with a query vector instead of text: `hotdata query 'EXPLAIN SELECT id, cosine_distance(<col>_embedding, ARRAY[...]) AS dist FROM <table> WHERE ... ORDER BY dist LIMIT k'` (the function matches the index's metric; take a vector from the `<col>_embedding` column). An index-served `hnsw` search shows `USearchExec` (`filtered=true` when a `WHERE` was pushed in). A plan with `SortExec` over `DataSourceExec` and no `USearchExec` is a full scan.
+  - `EXPLAIN` does not rewrite `vector_distance(<text col>, '<text>')`, so its plan never shows the index even when the query uses it, and `EXPLAIN ANALYZE` of it fails. Do not judge index use from that plan.
 
 ### Hybrid search (BM25 + vector, RRF)
 
-There is no built-in hybrid mode. Combine the two rankings in SQL with reciprocal rank fusion (RRF).
-
-An embedding-backed vector index cannot share a table with any other index: creating a text index on its table (or the vector index on a table that already has one) is refused with *Embedding-backed vector indexes cannot coexist with other indexes on the same table*. Keep the text index on a second table holding the same rows under the same `id` (for example `hotdata query 'CREATE TABLE s.chunks_text AS SELECT id, doc_id, court, text FROM db.s.chunks'`, then `hotdata search create chunks_text_bm25 --type text --from s.chunks_text --column text`), and fuse the two rankings on `id`. A vector index over a column that already holds vectors (no `--provider`) can sit beside a text index, but its searches take a query vector, not text.
+There is no built-in hybrid mode. An embedding-backed vector index must be the only index on its table, so the text index lives on a companion table with the same `id`s (here `db.s.chunks_text`); see [references/INDEXES.md](references/INDEXES.md#hybrid-search-bm25--vector) for the setup and the precomputed-embeddings alternative. To fuse the two rankings in one query instead of two `hotdata search` calls, use reciprocal rank fusion (RRF) in SQL:
 
 ```sql
 WITH b AS (
@@ -115,14 +114,13 @@ LIMIT 10
 ```
 
 - Keep each leg as its own `ORDER BY … LIMIT` subquery on its indexed table, so each one is served by its index. Put a filter inside both legs, as a `WHERE` on each table's columns (so the text copy needs the filter columns too).
-- Rows written to `db.s.chunks` later are not in the copy: load new rows into both tables.
 - `60` is the usual RRF constant. Weight a leg by scaling its term. Join the fused ids back to `db.s.chunks` (or `docs`) for display columns.
 
 ### Latency (`execution_time_ms`)
 
 - For a vector search by text, `execution_time_ms` includes embedding the query text with the index's provider (one call to e.g. OpenAI, typically a few hundred ms). The text is embedded while the query is planned, and the timer starts before planning.
 - Embeddings are cached in the query engine process by provider, model, dimensions and text. A repeat of the **same** text usually skips the provider call. A different text, or a request served by another engine process, pays for it again.
-- The response does not split embedding time from search time. To isolate the search, run the same SQL twice and compare the second run, or run `EXPLAIN`: a warm search that is still slow usually means the plan fell back to an exact scan (see **Filtered vector search**).
+- The response does not split embedding time from search time. To isolate the search, run the same SQL twice and compare the second run, or run `EXPLAIN` with a query vector (above): a warm search that is still slow usually means the plan fell back to an exact scan (see **Filtered vector search**).
 - BM25 searches make no provider call.
 
 ### Programmatic access (HTTP)
@@ -139,7 +137,7 @@ curl -s https://api.hotdata.dev/v1/query \
 ```
 
 - **Headers:** `Authorization: Bearer <api key>` and `X-Workspace-Id` always. An instant database's tables also need the database: send `X-Database-Id: <database_id>`, or `"database_id"` in the body (if both are set they must match).
-- **Response:** `{"query_run_id", "result_id", "columns", "rows", "preview_row_count", "total_row_count", "truncated", "execution_time_ms"}`. A large result comes back as a bounded preview with `truncated: true`; fetch the rest with `GET /v1/results/{result_id}`. Add `"async": true` (optionally `"async_after_ms": 1000`–`30000`) to get a query run id for a long query instead, and poll `GET /v1/query-runs/{id}`.
+- **Response:** `{"query_run_id", "result_id", "columns", "nullable", "rows", "row_count", "preview_row_count", "total_row_count", "truncated", "execution_time_ms"}`. A large result comes back as a bounded preview with `truncated: true`; fetch the rest with `GET /v1/results/{result_id}`. Add `"async": true` (optionally `"async_after_ms": 1000`–`30000`) to get a query run id for a long query instead, and poll `GET /v1/query-runs/{id}`.
 - **`/v1/query-runs/{id}` and `/v1/results/{id}` need the `X-Database-Id` header**, even when the query itself was scoped with the body field, so prefer the header.
 - **SDKs:** the generated SDK operations send `X-Workspace-Id` but not `X-Database-Id`. Add the header as an extra request header (or pass `database_id` in the query body, which covers `POST /v1/query` only).
 - There is no separate search endpoint: `hotdata search` builds a `bm25_search(...) ORDER BY score DESC LIMIT k` or `vector_distance(...) AS dist … ORDER BY dist LIMIT k` query and sends it here, so send the same SQL.
