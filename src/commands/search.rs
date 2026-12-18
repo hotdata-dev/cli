@@ -33,7 +33,8 @@ pub enum SearchCommands {
         #[arg(long, short = 'd')]
         database: Option<String>,
 
-        /// Column to index
+        /// Column to index. A `text` index can cover several, comma-separated
+        /// (`--column title,body`)
         #[arg(long)]
         column: String,
 
@@ -775,7 +776,14 @@ pub fn run(
             eprintln!("{}", e.red());
             std::process::exit(1);
         });
-        query::execute(&sql, workspace_id, Some(&loc.database_id), output, "hotsql");
+        query::execute(
+            &sql,
+            workspace_id,
+            Some(&loc.database_id),
+            output,
+            "hotsql",
+            Vec::new(),
+        );
         return;
     }
     let table_fqn = format!("{}.{}.{}", loc.catalog, loc.schema, loc.table);
@@ -789,7 +797,14 @@ pub fn run(
         limit,
     );
     // Search generates HotSQL directly — never a foreign dialect.
-    query::execute(&sql, workspace_id, Some(&loc.database_id), output, "hotsql");
+    query::execute(
+        &sql,
+        workspace_id,
+        Some(&loc.database_id),
+        output,
+        "hotsql",
+        Vec::new(),
+    );
 }
 
 fn remove(workspace_id: &str, database: Option<&str>, name: &str) {

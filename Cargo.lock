@@ -1269,9 +1269,9 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "hotdata"
-version = "0.23.0"
+version = "0.24.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "25bf9c721f3c9b743281d5db8e4160f25f457aa31eaa22ef3c866c5837de4939"
+checksum = "a06f90abcfc027759912a7d59514906b255d3fb61c41a786e9c12ab1fa656a98"
 dependencies = [
  "arrow-array",
  "arrow-buffer",

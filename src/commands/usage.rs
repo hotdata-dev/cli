@@ -12,20 +12,30 @@ use serde::{Deserialize, Serialize};
 #[derive(Deserialize, Serialize)]
 struct Usage {
     since: String,
+    /// End of the period (exclusive), when `--until` was given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    until: Option<String>,
     query_count: i64,
     bytes_scanned: i64,
     storage_bytes: i64,
+    /// Uncompressed bytes streams stored in the period. Older servers omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ingest_bytes: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     storage_captured_at: Option<String>,
 }
 
-/// `hotdata manage usage` — workspace usage for the current billing window (or since a
-/// caller-supplied timestamp).
-pub fn usage(workspace_id: &str, since: Option<&str>, format: &str) {
+/// `hotdata manage usage` — workspace usage for the current billing window, or
+/// for a caller-supplied `[since, until)` period.
+pub fn usage(workspace_id: &str, since: Option<&str>, until: Option<&str>, format: &str) {
     let api = Api::new(Some(workspace_id));
-    let query: Vec<(&str, String)> = since
-        .map(|s| vec![("since", s.to_string())])
-        .unwrap_or_default();
+    let mut query: Vec<(&str, String)> = Vec::new();
+    if let Some(s) = since {
+        query.push(("since", s.to_string()));
+    }
+    if let Some(u) = until {
+        query.push(("until", u.to_string()));
+    }
     let spinner = crate::util::spinner("Loading usage…");
     let result = api.get_json("/usage", &query);
     spinner.finish_and_clear();
@@ -35,8 +45,11 @@ pub fn usage(workspace_id: &str, since: Option<&str>, format: &str) {
         "json" => println!("{}", serde_json::to_string_pretty(&u).unwrap()),
         "yaml" => print!("{}", serde_yaml::to_string(&u).unwrap()),
         _ => {
-            let rows = vec![
-                vec!["since".to_string(), u.since.clone()],
+            let mut rows = vec![vec!["since".to_string(), u.since.clone()]];
+            if let Some(until) = &u.until {
+                rows.push(vec!["until".to_string(), until.clone()]);
+            }
+            rows.extend([
                 vec!["query_count".to_string(), u.query_count.to_string()],
                 vec![
                     "bytes_scanned".to_string(),
@@ -52,7 +65,13 @@ pub fn usage(workspace_id: &str, since: Option<&str>, format: &str) {
                         .clone()
                         .unwrap_or_else(|| "-".to_string()),
                 ],
-            ];
+            ]);
+            if let Some(b) = u.ingest_bytes {
+                rows.push(vec![
+                    "ingest_bytes".to_string(),
+                    human_bytes(b.max(0) as u64),
+                ]);
+            }
             crate::output::table::print(&["METRIC", "VALUE"], &rows);
         }
     }
@@ -85,5 +104,18 @@ mod tests {
             "query_count":0,"storage_bytes":0,"storage_captured_at":null}"#;
         let u: Usage = serde_json::from_str(body).unwrap();
         assert!(u.storage_captured_at.is_none());
+        assert!(u.ingest_bytes.is_none());
+        assert!(u.until.is_none());
+    }
+
+    #[test]
+    fn usage_reads_until_and_ingest_bytes() {
+        let body = r#"{"since":"2026-12-01T00:00:00Z","until":"2026-12-02T00:00:00Z",
+            "bytes_scanned":0,"query_count":0,"storage_bytes":0,"ingest_bytes":4096}"#;
+        let u: Usage = serde_json::from_str(body).unwrap();
+        assert_eq!(u.until.as_deref(), Some("2026-12-02T00:00:00Z"));
+        assert_eq!(u.ingest_bytes, Some(4096));
+        let out = serde_json::to_string(&u).unwrap();
+        assert!(out.contains("\"ingest_bytes\":4096"));
     }
 }

@@ -1306,6 +1306,23 @@ mod tests {
     }
 
     #[test]
+    fn create_body_sends_every_text_column() {
+        let body = create_body(
+            "docs_title_body_text",
+            &["title", "body"],
+            "text",
+            None,
+            false,
+            None,
+            None,
+            None,
+            None,
+            &VectorIndexOptions::default(),
+        );
+        assert_eq!(body["columns"], serde_json::json!(["title", "body"]));
+    }
+
+    #[test]
     fn create_body_carries_ivf_algorithm_and_options() {
         let body = vector_body(&VectorIndexOptions {
             algorithm: Some("ivf"),

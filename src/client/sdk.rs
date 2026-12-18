@@ -1040,10 +1040,14 @@ impl Api {
     /// through `serde_json::Value` would sort each object's keys and round wide
     /// numbers (`hotdata streams append`, whose first request sets a table's
     /// columns from its rows).
+    ///
+    /// With `gzip`, the body is already gzip-compressed and is sent with
+    /// `Content-Encoding: gzip`.
     pub fn post_json_text(
         &self,
         path: &str,
         body: Vec<u8>,
+        gzip: bool,
     ) -> Result<(reqwest::StatusCode, reqwest::header::HeaderMap, String), ApiError> {
         let cfg = self.client.configuration();
         let url = format!("{}/v1{path}", cfg.base_path);
@@ -1052,8 +1056,11 @@ impl Api {
             let mut req = cfg
                 .client
                 .request(reqwest::Method::POST, &url)
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .body(body);
+                .header(reqwest::header::CONTENT_TYPE, "application/json");
+            if gzip {
+                req = req.header(reqwest::header::CONTENT_ENCODING, "gzip");
+            }
+            req = req.body(body);
             req = apply_seam_headers(req, cfg, database_id.as_deref()).await;
 
             let resp = req
