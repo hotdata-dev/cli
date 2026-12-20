@@ -1,3 +1,18 @@
+## [0.51.0] - 2026-12-20
+
+### 🐛 Bug Fixes
+
+- End by SIGPIPE instead of panicking when stdout is closed (#418)
+- *(search)* Search and show every column of a multi-column text index (#419)
+- Honor HOTDATA_DATABASE wherever the current database is the fallback (#420)
+
+### 🚜 Refactor
+
+- Remove copy-pasted output, HTTP and helper code (#416)
+
+### 📚 Documentation
+
+- *(skill)* Bring the hotdata skill in line with 0.50 and the current API (#417)
 ## [0.50.0] - 2026-12-18
 
 ### 🚀 Features
