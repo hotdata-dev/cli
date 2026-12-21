@@ -3,8 +3,8 @@
 //! When an organization's payment fails, the API keeps working for a grace
 //! period and then answers `402 payment_past_due`. During the grace period the
 //! webapp's `GET /v1/billing/notice` (on the app host) returns a notice, and
-//! this module prints it on stderr before API commands, so the user hears
-//! about it before the CLI stops working.
+//! this module prints it on stderr when a command resolves its workspace, so
+//! the user hears about it before the CLI stops working.
 //!
 //! It never adds latency to a command: [`warn_if_past_due`] only reads a cache
 //! file. When the cache is due for a refresh, it starts a separate `hotdata`
@@ -13,16 +13,17 @@
 //!
 //! Rules that keep it safe:
 //!
-//! * Human convenience only: nothing runs unless stderr is a terminal, so a
-//!   scripted caller's stream never gains extra lines (like the database
-//!   footer and the update check).
+//! * Human convenience only: nothing runs unless the session is interactive
+//!   and stderr is a terminal (the update check's rule), so a scripted
+//!   caller's stream never gains extra lines.
 //! * Each identity and workspace has its own cache file ([`cache_key`]). The
 //!   identity is the API key, or the user a login session belongs to (the
 //!   token's `sub`), so another key, account or workspace never sees a notice
 //!   that is not its own. The refresher re-derives the key from the token it
 //!   actually sends and writes nothing if that differs.
 //! * A notice is shown for at most [`NOTICE_MAX_AGE_SECS`] after it was last
-//!   fetched, so one that can no longer be refreshed goes away by itself.
+//!   fetched, and never after the pause time it names, so one that is out of
+//!   date or can no longer be refreshed goes away by itself.
 //! * The refresher only sends a credential it already holds
 //!   ([`jwt::cached_bearer`]): it never refreshes the login session, so it
 //!   cannot lose it or hold its lock. When the session's access token has
@@ -35,7 +36,8 @@
 //! * A config file that does not parse is the command's to report, not this
 //!   module's: it then does nothing.
 //!
-//! `HOTDATA_NO_BILLING_NOTICE` (any truthy value) turns it off.
+//! Setting `HOTDATA_NO_BILLING_NOTICE` (to anything, like
+//! `HOTDATA_NO_UPDATE_CHECK`) turns it off.
 
 use crate::client::jwt;
 use crate::config;
@@ -53,8 +55,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// Next refresh after a fetch that found no notice.
 const CHECK_INTERVAL_SECS: u64 = 6 * 3600;
 /// Next refresh after a fetch that found a notice, so a payment clears it soon.
-/// Also the wait after starting a refresh, whether or not it succeeds.
 const NOTICE_CHECK_INTERVAL_SECS: u64 = 3600;
+/// Next refresh after starting one, until it reports back: the wait after a
+/// refresh that failed (no usable token in time, host unreachable).
+const RETRY_INTERVAL_SECS: u64 = 15 * 60;
 /// A notice older than this is not shown (its refreshes are failing).
 const NOTICE_MAX_AGE_SECS: u64 = 24 * 3600;
 /// Bound on the background fetch (nobody waits on it).
@@ -76,6 +80,10 @@ pub struct Notice {
     pub message: String,
     #[serde(default)]
     pub billing_url: Option<String>,
+    /// When the pause starts (Unix seconds). The message is about the time
+    /// before it, so it is not shown after.
+    #[serde(default)]
+    pub block_at_unix: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -193,16 +201,12 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-fn truthy(value: &str) -> bool {
-    !matches!(
-        value.trim().to_ascii_lowercase().as_str(),
-        "" | "0" | "false" | "no" | "off"
-    )
-}
-
+/// Same rule as the update check (`update::should_check`): an interactive
+/// session with stderr on a terminal, and an opt-out that is set at all.
 fn disabled() -> bool {
     !std::io::stderr().is_terminal()
-        || std::env::var("HOTDATA_NO_BILLING_NOTICE").is_ok_and(|v| truthy(&v))
+        || !util::is_interactive()
+        || std::env::var_os("HOTDATA_NO_BILLING_NOTICE").is_some()
 }
 
 /// The `sub` claim of a JWT (the user it was issued to), unverified: it only
@@ -285,9 +289,13 @@ fn fetch_from(app_url: &str, token: &str, workspace: Option<&str>) -> Option<Opt
 /// The notice to show from `cache`, if it is for `key` and fresh enough.
 fn notice_to_show<'a>(cache: Option<&'a Cache>, key: &str, now: u64) -> Option<&'a Notice> {
     let cache = cache.filter(|c| c.key == key)?;
-    (now.saturating_sub(cache.fetched_at) < NOTICE_MAX_AGE_SECS)
-        .then_some(cache.notice.as_ref())
-        .flatten()
+    if now.saturating_sub(cache.fetched_at) >= NOTICE_MAX_AGE_SECS {
+        return None;
+    }
+    cache
+        .notice
+        .as_ref()
+        .filter(|n| n.block_at_unix.is_none_or(|at| now < at))
 }
 
 fn refresh_due(cache: Option<&Cache>, key: &str, now: u64) -> bool {
@@ -302,7 +310,7 @@ fn pending(cache: Option<Cache>, key: &str, now: u64) -> Cache {
     Cache {
         key: key.to_string(),
         fetched_at: kept.as_ref().map_or(0, |c| c.fetched_at),
-        next_check_at: now + NOTICE_CHECK_INTERVAL_SECS,
+        next_check_at: now + RETRY_INTERVAL_SECS,
         notice: kept.and_then(|c| c.notice),
     }
 }
@@ -328,7 +336,18 @@ fn claim_refresh(path: &Path) -> bool {
         .ok()
         .and_then(|t| t.elapsed().ok())
         .is_some_and(|age| age > STALE_CLAIM);
-    stale && fs::remove_file(path).is_ok() && create()
+    if !stale {
+        return false;
+    }
+    // Take the stale claim away by renaming it: of several commands that all
+    // judged it stale, the rename works for one, so only that one goes on to
+    // create a new claim (removing it could delete another command's new one).
+    let aside = path.with_extension(format!("stale-{}", std::process::id()));
+    if fs::rename(path, &aside).is_err() {
+        return false;
+    }
+    let _ = fs::remove_file(&aside);
+    create()
 }
 
 fn render(notice: &Notice) -> String {
@@ -362,17 +381,28 @@ fn spawn_refresh(key: &str, workspace: Option<&str>) {
     if let Some(key) = config::api_key_flag() {
         cmd.env("HOTDATA_API_KEY", key);
     }
-    let _ = cmd.spawn();
+    if let Ok(mut child) = cmd.spawn() {
+        // Collect its exit status when it ends, so it does not stay a zombie
+        // under a long-running command. The thread dies with this process.
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
+}
+
+/// True in the refresher process: both variables [`spawn_refresh`] sets are
+/// there, with the value it gives. `main` asks before loading `.env`, so a
+/// stray entry in a `.env` file cannot turn a command into a refresher.
+pub fn refresh_requested() -> bool {
+    std::env::var(REFRESH_ENV).is_ok_and(|v| v == "1")
+        && std::env::var(REFRESH_KEY_ENV).is_ok_and(|k| !k.is_empty())
 }
 
 /// In the refresher process: fetch the notice with a credential already held,
-/// write the cache, and exit. Called first thing in `main`; a no-op otherwise.
-pub fn refresh_if_requested() {
-    if std::env::var_os(REFRESH_ENV).is_none() {
-        return;
-    }
+/// write the cache, and exit.
+pub fn refresh_and_exit() -> ! {
     refresh();
-    std::process::exit(0);
+    std::process::exit(0)
 }
 
 fn refresh() -> Option<()> {
@@ -413,13 +443,15 @@ fn refresh() -> Option<()> {
     Some(())
 }
 
-/// Print the cached warning for this identity and workspace, and start a
-/// background refresh when one is due. No network here; never fails or exits.
-///
-/// The workspace is `HOTDATA_WORKSPACE`, else the saved current one. A one-off
-/// `-w <other>` is not known this early, so that command is checked against
-/// the default workspace's organization.
-pub fn warn_if_past_due() {
+/// Print the cached warning for this identity and `workspace` (the one the
+/// command acts on), and start a background refresh when one is due. Once per
+/// process. No network here; never fails or exits.
+pub fn warn_if_past_due(workspace: &str) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| warn(workspace));
+}
+
+fn warn(workspace: &str) {
     if disabled() {
         return;
     }
@@ -429,11 +461,7 @@ pub fn warn_if_past_due() {
     let Some(identity) = ctx.identity() else {
         return;
     };
-    let workspace = std::env::var("HOTDATA_WORKSPACE")
-        .ok()
-        .filter(|w| !w.is_empty())
-        .or_else(|| ctx.profile.current_workspace_id());
-    let workspace = workspace.as_deref();
+    let workspace = Some(workspace);
     let key = cache_key(&identity, workspace);
     let now = now_secs();
     let cache = ctx.read_cache(&key);
@@ -467,6 +495,7 @@ mod tests {
         Notice {
             message: "Your last payment failed. Update your payment method before January 4 at 00:10 UTC, or the app and API will be paused.".into(),
             billing_url: Some("https://app.hotdata.dev/billing/pricing/".into()),
+            block_at_unix: None,
         }
     }
 
@@ -521,7 +550,7 @@ mod tests {
         let p = pending(Some(c.clone()), "a", 6_000);
         assert_eq!(p.notice, Some(notice()));
         assert_eq!(p.fetched_at, 1_000);
-        assert_eq!(p.next_check_at, 6_000 + NOTICE_CHECK_INTERVAL_SECS);
+        assert_eq!(p.next_check_at, 6_000 + RETRY_INTERVAL_SECS);
         // So a refresh that keeps failing lets the notice age out.
         assert!(notice_to_show(Some(&p), "a", 1_000 + NOTICE_MAX_AGE_SECS).is_none());
         // And once written, parallel commands no longer see a refresh as due.
@@ -593,13 +622,29 @@ mod tests {
     }
 
     #[test]
-    fn opt_out_needs_a_truthy_value() {
-        for v in ["1", "true", "yes", "on", "TRUE"] {
-            assert!(truthy(v), "{v}");
-        }
-        for v in ["", "0", "false", "no", "off", " 0 ", "False"] {
-            assert!(!truthy(v), "{v}");
-        }
+    fn notice_is_not_shown_after_the_pause_time_it_names() {
+        let mut n = notice();
+        n.block_at_unix = Some(3_000);
+        let c = cache("a", 1_000, 5_000, Some(n));
+        assert!(notice_to_show(Some(&c), "a", 2_999).is_some());
+        assert!(notice_to_show(Some(&c), "a", 3_000).is_none());
+    }
+
+    #[test]
+    fn stale_claim_is_taken_over_by_one_command_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("x.claim");
+        fs::write(&path, "").unwrap();
+        let old = SystemTime::now() - STALE_CLAIM - Duration::from_secs(5);
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        assert!(claim_refresh(&path));
+        // The new claim is fresh: the next command does not take it.
+        assert!(!claim_refresh(&path));
     }
 
     #[test]
@@ -618,7 +663,7 @@ mod tests {
             .match_header("X-Workspace-Id", "work_abc")
             .with_status(200)
             .with_body(
-                r#"{"notice": {"code": "payment_past_due", "message": "Pay up", "block_at": "2027-01-04T00:00:00+00:00", "billing_url": "https://x/billing/pricing/"}}"#,
+                r#"{"notice": {"code": "payment_past_due", "message": "Pay up", "block_at": "2027-01-04T00:00:00+00:00", "block_at_unix": 1799020800, "billing_url": "https://x/billing/pricing/"}}"#,
             )
             .create();
         let got = fetch_from(&server.url(), "hd_test", Some("work_abc"));
@@ -628,6 +673,7 @@ mod tests {
             Some(Some(Notice {
                 message: "Pay up".into(),
                 billing_url: Some("https://x/billing/pricing/".into()),
+                block_at_unix: Some(1_799_020_800),
             }))
         );
     }

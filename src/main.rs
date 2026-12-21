@@ -52,7 +52,16 @@ struct Cli {
 /// without re-doing config I/O.
 static ACTIVE_WORKSPACE_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
+/// The workspace a command acts on. Also where the past-due billing warning is
+/// shown: this is the first point at which the real workspace (and so the
+/// organization) is known, `-w` included.
 fn resolve_workspace(provided: Option<String>) -> String {
+    let workspace = resolve_workspace_id(provided);
+    commands::billing_notice::warn_if_past_due(&workspace);
+    workspace
+}
+
+fn resolve_workspace_id(provided: Option<String>) -> String {
     // HOTDATA_WORKSPACE env var takes priority and blocks --workspace-id flag
     if let Ok(ws) = std::env::var("HOTDATA_WORKSPACE") {
         if let Some(ref flag) = provided
@@ -158,10 +167,14 @@ fn main() {
     // the callback only reads env vars / files and writes to stderr.
     unsafe { atexit(print_database_footer) };
 
-    dotenvy::dotenv().ok();
     // The billing-notice refresher (see `billing_notice::warn_if_past_due`) re-runs this
-    // binary with no arguments: do the refresh and exit before parsing.
-    commands::billing_notice::refresh_if_requested();
+    // binary with no arguments: do the refresh and exit before parsing. Checked before
+    // `.env` is loaded, so only the real environment can ask for it.
+    let refresher = commands::billing_notice::refresh_requested();
+    dotenvy::dotenv().ok();
+    if refresher {
+        commands::billing_notice::refresh_and_exit();
+    }
     let cli = Cli::parse();
 
     if let Some(key) = cli.api_key {
@@ -204,14 +217,6 @@ fn main() {
     );
     if gate_update {
         update::enforce_latest_or_exit();
-    }
-
-    // Warn (stderr only, never blocks or waits) when the org's payment
-    // is past due and the API will be paused once the grace period ends. Same
-    // API-touching commands as above, minus `auth` (it manages the credential
-    // the notice is looked up with).
-    if gate_update && !matches!(&cli.command, Some(Commands::Auth { .. })) {
-        commands::billing_notice::warn_if_past_due();
     }
 
     match cli.command {
