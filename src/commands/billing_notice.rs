@@ -6,24 +6,29 @@
 //! this module prints it on stderr before API commands so the user hears about
 //! it before the CLI stops working.
 //!
-//! Best-effort and cheap: the result is cached per host and refetched at most
-//! every [`CHECK_INTERVAL_SECS`] (hourly while a notice is showing, so paying
-//! clears it quickly). Any failure (no login, no app URL, network, bad JSON)
-//! is silent. `HOTDATA_NO_BILLING_NOTICE=1` turns it off.
+//! It never adds latency to a command: the command only reads a per-host cache
+//! file. When that cache is stale (older than [`CHECK_INTERVAL_SECS`], or
+//! hourly while a notice is showing, so paying clears it quickly), the command
+//! starts a detached `hotdata` process to refetch it and does not wait; the
+//! new result shows from the next command on. Any failure (no login, no app
+//! URL, network, bad JSON) is silent. `HOTDATA_NO_BILLING_NOTICE=1` turns it off.
 
 use crate::config;
 use crate::style::Stylize;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Refetch interval with no notice showing.
 const CHECK_INTERVAL_SECS: u64 = 6 * 3600;
 /// Refetch interval while a notice is showing, so a payment clears it soon.
 const NOTICE_CHECK_INTERVAL_SECS: u64 = 3600;
-/// Never hold up a command for long on this.
-const NETWORK_TIMEOUT_SECS: u64 = 3;
+/// Bound on the background refresh (nobody waits on it).
+const NETWORK_TIMEOUT_SECS: u64 = 10;
+/// Set on the detached child: refresh the cache and exit (see [`refresh_if_requested`]).
+const REFRESH_ENV: &str = "HOTDATA_BILLING_NOTICE_REFRESH";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Notice {
@@ -126,21 +131,48 @@ fn fetch_from(app_url: &str, token: &str) -> Option<Option<Notice>> {
     resp.json::<NoticeResponse>().ok().map(|r| r.notice)
 }
 
-/// The notice to show, from the cache when fresh, else refetched (and cached).
-fn current_notice() -> Option<Notice> {
-    let now = now_secs();
-    if let Some(cache) = read_cache()
-        && is_fresh(&cache, now)
-    {
-        return cache.notice;
-    }
-    let profile = config::load().ok()?;
-    let notice = fetch(&profile)?;
+/// Start a detached `hotdata` that refetches the notice into the cache. The
+/// caller does not wait: the child runs on after this process exits. Before
+/// spawning, the cache's `checked_at` is moved to now (keeping the notice), so
+/// the next commands don't each start another refresh while this one runs, or
+/// after it fails.
+fn spawn_refresh(cache: Option<Cache>, now: u64) {
     write_cache(&Cache {
         checked_at: now,
-        notice: notice.clone(),
+        notice: cache.and_then(|c| c.notice),
     });
-    notice
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let mut cmd = Command::new(exe);
+    cmd.env(REFRESH_ENV, "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // `--api-key` lives only in this process; hand it to the child the way
+    // the environment would.
+    if let Some(key) = config::api_key_flag() {
+        cmd.env("HOTDATA_API_KEY", key);
+    }
+    let _ = cmd.spawn();
+}
+
+/// In the detached child (`HOTDATA_BILLING_NOTICE_REFRESH` set): refetch the
+/// notice, write the cache, and exit. Called first thing in `main`; a no-op
+/// otherwise.
+pub fn refresh_if_requested() {
+    if std::env::var_os(REFRESH_ENV).is_none() {
+        return;
+    }
+    if let Ok(profile) = config::load()
+        && let Some(notice) = fetch(&profile)
+    {
+        write_cache(&Cache {
+            checked_at: now_secs(),
+            notice,
+        });
+    }
+    std::process::exit(0);
 }
 
 fn render(notice: &Notice) -> String {
@@ -150,13 +182,20 @@ fn render(notice: &Notice) -> String {
     }
 }
 
-/// Print the past-due warning on stderr, if there is one. Never fails or exits.
+/// Print the cached past-due warning on stderr, if there is one, and start a
+/// background refresh when the cache is stale. No network on this path; never
+/// fails or exits.
 pub fn warn_if_past_due() {
     if std::env::var_os("HOTDATA_NO_BILLING_NOTICE").is_some() {
         return;
     }
-    if let Some(notice) = current_notice() {
-        eprintln!("{}", render(&notice).yellow());
+    let now = now_secs();
+    let cache = read_cache();
+    if let Some(notice) = cache.as_ref().and_then(|c| c.notice.as_ref()) {
+        eprintln!("{}", render(notice).yellow());
+    }
+    if !cache.as_ref().is_some_and(|c| is_fresh(c, now)) {
+        spawn_refresh(cache, now);
     }
 }
 

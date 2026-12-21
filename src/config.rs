@@ -642,6 +642,11 @@ pub fn set_api_key_flag(key: String) {
     let _ = API_KEY_FLAG.set(key);
 }
 
+/// The `--api-key` value for this invocation, if one was passed.
+pub fn api_key_flag() -> Option<String> {
+    API_KEY_FLAG.get().cloned()
+}
+
 /// Load the active host's profile: its saved state plus the transient
 /// credential and URL fields resolved from flags and the environment.
 pub fn load() -> Result<ProfileConfig, String> {

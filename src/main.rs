@@ -159,6 +159,9 @@ fn main() {
     unsafe { atexit(print_database_footer) };
 
     dotenvy::dotenv().ok();
+    // The detached billing-notice refresher (see `billing_notice::warn_if_past_due`)
+    // re-runs this binary with no arguments: do the refresh and exit before parsing.
+    commands::billing_notice::refresh_if_requested();
     let cli = Cli::parse();
 
     if let Some(key) = cli.api_key {
