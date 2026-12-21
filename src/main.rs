@@ -203,6 +203,14 @@ fn main() {
         update::enforce_latest_or_exit();
     }
 
+    // Warn (stderr only, never blocks) when the org's payment is past due and
+    // the API will be paused once the grace period ends. Same API-touching
+    // commands as above, minus `auth` (login/logout manage the credential the
+    // check itself would use).
+    if gate_update && !matches!(&cli.command, Some(Commands::Auth { .. })) {
+        commands::billing_notice::warn_if_past_due();
+    }
+
     match cli.command {
         None => {
             use clap::CommandFactory;

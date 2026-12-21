@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod billing_notice;
 pub mod connections;
 pub mod context;
 pub mod databases;
