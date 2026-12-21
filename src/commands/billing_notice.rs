@@ -8,22 +8,30 @@
 //! * `X-Hotdata-Billing-Notice-Until`: the Unix time the pause starts;
 //! * `X-Hotdata-Billing-Url`: where an owner fixes it.
 //!
-//! [`show`] prints the message on stderr, once per command, when a response
-//! carries them. It makes no request of its own and keeps no state: the raw
-//! control-plane calls (`util::send_debug*`: the session token refresh, which
-//! a logged-in CLI makes every few minutes, and the workspace listing) pass
-//! their response headers here.
+//! [`note`] keeps the message when a response carries them, and
+//! [`print_pending`] prints it on stderr once, as the command exits: after its
+//! output, and never in the middle of a spinner or a `--debug` trace. Nothing
+//! here makes a request or keeps state between runs.
+//!
+//! Only the control plane (the webapp) sends the headers, and the CLI can only
+//! read the responses it fetches itself. Those are: the raw calls through
+//! `util::send_debug*` (the session token refresh, which a logged-in CLI makes
+//! every few minutes; workspace lookups for login and an API key; ingest and
+//! support calls) and the runtime-status probe in `client::sdk`. Calls made
+//! through the generated SDK client (`workspaces list`, and everything on the
+//! data plane) do not pass through here: the SDK returns the body only, and
+//! RuntimeDB sends no notice. So the warning shows on some commands, not all;
+//! once the organization is paused the API's own `402` says why.
 //!
 //! Human convenience only, on the update check's rule: an interactive session
 //! with stderr on a terminal, and nothing once `HOTDATA_NO_BILLING_NOTICE` is
-//! set. A command that talks only to the data plane shows nothing; once the
-//! organization is paused the API's own `402` says why.
+//! set.
 
 use crate::style::Stylize;
 use crate::util;
 use reqwest::header::HeaderMap;
 use std::io::IsTerminal;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const NOTICE_HEADER: &str = "x-hotdata-billing-notice";
@@ -32,7 +40,8 @@ const URL_HEADER: &str = "x-hotdata-billing-url";
 /// Longest message printed: a header is not trusted to be short.
 const MAX_MESSAGE_CHARS: usize = 400;
 
-static SHOWN: AtomicBool = AtomicBool::new(false);
+/// The warning to print when the command exits: the first one seen.
+static PENDING: OnceLock<String> = OnceLock::new();
 
 /// Same rule as the update check (`update::should_check`).
 fn disabled() -> bool {
@@ -41,58 +50,64 @@ fn disabled() -> bool {
         || std::env::var_os("HOTDATA_NO_BILLING_NOTICE").is_some()
 }
 
-fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
-    headers
-        .get(name)
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-}
-
-/// Printable text only, so a header cannot move the cursor or recolor the terminal.
-fn printable(text: &str, max_chars: usize) -> String {
-    text.chars()
+/// A header's text with control characters removed, so it cannot move the
+/// cursor or recolor the terminal. Decoded leniently: a byte that is not ASCII
+/// (a curly quote, a dash) must not make the whole warning disappear.
+fn header(headers: &HeaderMap, name: &str) -> Option<String> {
+    let value = headers.get(name)?;
+    let text: String = String::from_utf8_lossy(value.as_bytes())
+        .chars()
         .filter(|c| !c.is_control())
-        .take(max_chars)
-        .collect()
+        .collect();
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_string())
 }
 
 /// The warning these response headers ask for, or None: no notice, or one
 /// whose pause time has passed (the message is about the time before it). A
 /// pause time that does not parse is ignored and the message still shown.
 fn from_headers(headers: &HeaderMap, now: u64) -> Option<String> {
-    let message = printable(header(headers, NOTICE_HEADER)?, MAX_MESSAGE_CHARS);
-    if message.is_empty() {
-        return None;
-    }
+    let message: String = header(headers, NOTICE_HEADER)?
+        .chars()
+        .take(MAX_MESSAGE_CHARS)
+        .collect();
     let until = header(headers, UNTIL_HEADER).and_then(|v| v.parse::<u64>().ok());
     if until.is_some_and(|at| now >= at) {
         return None;
     }
-    // Only a web link is printed as one.
-    let url = header(headers, URL_HEADER)
-        .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
-        .map(|u| printable(u, MAX_MESSAGE_CHARS));
+    // Only a web link is printed as one, and whole: a cut link points somewhere else.
+    let url = header(headers, URL_HEADER).filter(|u| {
+        (u.starts_with("https://") || u.starts_with("http://"))
+            && u.chars().count() <= MAX_MESSAGE_CHARS
+    });
     Some(match url {
         Some(url) => format!("warning: {message}\n  {url}"),
         None => format!("warning: {message}"),
     })
 }
 
-/// Print the past-due warning a control-plane response carries, if any. Once
-/// per process; no network, no files; never fails.
-pub fn show(headers: &HeaderMap) {
-    if SHOWN.load(Ordering::Relaxed) || disabled() {
+/// Keep the past-due warning a control-plane response carries, if any, for
+/// [`print_pending`]. The first one seen in the process wins. No network, no
+/// files; never fails.
+pub fn note(headers: &HeaderMap) {
+    if PENDING.get().is_some() || !headers.contains_key(NOTICE_HEADER) {
         return;
     }
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    if let Some(text) = from_headers(headers, now)
-        && !SHOWN.swap(true, Ordering::Relaxed)
+    if let Some(text) = from_headers(headers, now) {
+        let _ = PENDING.set(text);
+    }
+}
+
+/// Print the kept warning, if any. Called once as the process exits.
+pub fn print_pending() {
+    if let Some(text) = PENDING.get()
+        && !disabled()
     {
-        eprintln!("{}", text.yellow());
+        eprintln!("{}", text.as_str().yellow());
     }
 }
 
@@ -176,5 +191,28 @@ mod tests {
         let h = headers(&[(NOTICE_HEADER, long.as_str())]);
         let shown = from_headers(&h, 100).unwrap();
         assert_eq!(shown.len(), "warning: ".len() + MAX_MESSAGE_CHARS);
+    }
+
+    #[test]
+    fn text_that_is_not_ascii_is_still_shown() {
+        // A curly apostrophe and a dash, as UTF-8 bytes in the header.
+        let h = headers(&[(
+            NOTICE_HEADER,
+            "Your organization\u{2019}s payment failed \u{2014} update it",
+        )]);
+        assert_eq!(
+            from_headers(&h, 100).unwrap(),
+            "warning: Your organization\u{2019}s payment failed \u{2014} update it"
+        );
+    }
+
+    #[test]
+    fn an_overlong_link_is_left_out_not_cut() {
+        let long = format!("https://app.hotdata.dev/{}", "x".repeat(MAX_MESSAGE_CHARS));
+        let h = headers(&[(NOTICE_HEADER, MESSAGE), (URL_HEADER, long.as_str())]);
+        assert_eq!(
+            from_headers(&h, 100).unwrap(),
+            format!("warning: {MESSAGE}")
+        );
     }
 }

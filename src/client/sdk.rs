@@ -829,6 +829,8 @@ impl Api {
         let Ok(resp) = req.send().await else {
             return RuntimeState::Unknown;
         };
+        // A control-plane response: it may carry the past-due billing notice.
+        crate::commands::billing_notice::note(resp.headers());
         if !resp.status().is_success() {
             return RuntimeState::Unknown;
         }
