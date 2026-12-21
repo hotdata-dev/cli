@@ -322,6 +322,30 @@ pub fn refresh(
 /// needs refreshing, that's done and persisted. An `hd_...` API key fallback
 /// is returned verbatim with no exchange and nothing persisted — see the
 /// module-level decision table.
+/// The bearer [`ensure_access_token`] would return without any network call or
+/// write: an explicit API key, a session access token that is still valid, or
+/// the configured API key. `None` when the session would need a refresh. For
+/// background work that must not spend the refresh token or hold the session
+/// lock.
+pub fn cached_bearer(
+    profile: &config::ProfileConfig,
+    api_key_fallback: Option<&str>,
+) -> Option<String> {
+    if matches!(
+        profile.api_key_source,
+        config::ApiKeySource::Flag | config::ApiKeySource::Env
+    ) && let Some(api_key) = api_key_fallback
+    {
+        return Some(api_key.to_string());
+    }
+    match load_session() {
+        Some(session) => (!session.access_token.is_empty()
+            && now_unix() + REFRESH_LEEWAY_SECONDS < session.access_expires_at)
+            .then_some(session.access_token),
+        None => api_key_fallback.map(str::to_string),
+    }
+}
+
 pub fn ensure_access_token(
     profile: &config::ProfileConfig,
     api_key_fallback: Option<&str>,

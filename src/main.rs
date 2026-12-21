@@ -159,8 +159,8 @@ fn main() {
     unsafe { atexit(print_database_footer) };
 
     dotenvy::dotenv().ok();
-    // The detached billing-notice refresher (see `billing_notice::warn_if_past_due`)
-    // re-runs this binary with no arguments: do the refresh and exit before parsing.
+    // The billing-notice refresher (see `billing_notice::warn_if_past_due`) re-runs this
+    // binary with no arguments: do the refresh and exit before parsing.
     commands::billing_notice::refresh_if_requested();
     let cli = Cli::parse();
 
@@ -206,11 +206,13 @@ fn main() {
         update::enforce_latest_or_exit();
     }
 
-    // Warn (stderr only, never blocks) when the org's payment is past due and
-    // the API will be paused once the grace period ends. Same API-touching
-    // commands as above, minus `auth` (login/logout manage the credential the
-    // check itself would use).
-    if gate_update && !matches!(&cli.command, Some(Commands::Auth { .. })) {
+    // Warn (stderr only, never blocks or waits) when the org's payment
+    // is past due and the API will be paused once the grace period ends. Same
+    // API-touching commands as above, minus `auth`: the account may change
+    // there, so those drop the cached notice instead.
+    if matches!(&cli.command, Some(Commands::Auth { .. })) {
+        commands::billing_notice::forget();
+    } else if gate_update {
         commands::billing_notice::warn_if_past_due();
     }
 
