@@ -313,15 +313,12 @@ pub fn refresh(
     ))
 }
 
-/// Return a valid access token, refreshing the PKCE session as needed or
-/// falling back to a raw API key.
-///
-/// The caller passes in whatever credential they want to fall back on
-/// (an `hd_...` API key from `--api-key`, env var, or config). If the cached
-/// PKCE session is usable it's returned without touching the API; if it
-/// needs refreshing, that's done and persisted. An `hd_...` API key fallback
-/// is returned verbatim with no exchange and nothing persisted — see the
-/// module-level decision table.
+/// The session's access token, when it is still valid past the refresh leeway.
+fn usable_token(session: &Session, now: u64) -> Option<String> {
+    (!session.access_token.is_empty() && now + REFRESH_LEEWAY_SECONDS < session.access_expires_at)
+        .then(|| session.access_token.clone())
+}
+
 /// The bearer [`ensure_access_token`] would return without any network call or
 /// write: an explicit API key, a session access token that is still valid, or
 /// the configured API key. `None` when the session would need a refresh. For
@@ -339,13 +336,20 @@ pub fn cached_bearer(
         return Some(api_key.to_string());
     }
     match load_session() {
-        Some(session) => (!session.access_token.is_empty()
-            && now_unix() + REFRESH_LEEWAY_SECONDS < session.access_expires_at)
-            .then_some(session.access_token),
+        Some(session) => usable_token(&session, now_unix()),
         None => api_key_fallback.map(str::to_string),
     }
 }
 
+/// Return a valid access token, refreshing the PKCE session as needed or
+/// falling back to a raw API key.
+///
+/// The caller passes in whatever credential they want to fall back on
+/// (an `hd_...` API key from `--api-key`, env var, or config). If the cached
+/// PKCE session is usable it's returned without touching the API; if it
+/// needs refreshing, that's done and persisted. An `hd_...` API key fallback
+/// is returned verbatim with no exchange and nothing persisted — see the
+/// module-level decision table.
 pub fn ensure_access_token(
     profile: &config::ProfileConfig,
     api_key_fallback: Option<&str>,
@@ -367,12 +371,6 @@ pub fn ensure_access_token(
     ) && let Some(api_key) = api_key_fallback
     {
         return Ok(api_key.to_string());
-    }
-
-    fn usable_token(session: &Session, now: u64) -> Option<String> {
-        (!session.access_token.is_empty()
-            && now + REFRESH_LEEWAY_SECONDS < session.access_expires_at)
-            .then(|| session.access_token.clone())
     }
 
     // 1) Cached session is still good — read-only fast path, no lock.

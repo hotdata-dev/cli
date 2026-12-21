@@ -6,37 +6,47 @@
 //! this module prints it on stderr before API commands, so the user hears
 //! about it before the CLI stops working.
 //!
-//! It never adds latency to a command: [`warn_if_past_due`] only reads a
-//! per-host cache file. When the cache is due for a refresh, it starts a
-//! separate `hotdata` process to refetch it and does not wait; the new result
-//! shows from the next command on.
+//! It never adds latency to a command: [`warn_if_past_due`] only reads a cache
+//! file. When the cache is due for a refresh, it starts a separate `hotdata`
+//! process to refetch it and does not wait; the new result shows from the next
+//! command on.
 //!
 //! Rules that keep it safe:
 //!
-//! * Each credential and workspace has its own cache file ([`cache_key`]): a
-//!   different API key, account or workspace never sees another's notice.
+//! * Human convenience only: nothing runs unless stderr is a terminal, so a
+//!   scripted caller's stream never gains extra lines (like the database
+//!   footer and the update check).
+//! * Each identity and workspace has its own cache file ([`cache_key`]). The
+//!   identity is the API key, or the user a login session belongs to (the
+//!   token's `sub`), so another key, account or workspace never sees a notice
+//!   that is not its own. The refresher re-derives the key from the token it
+//!   actually sends and writes nothing if that differs.
 //! * A notice is shown for at most [`NOTICE_MAX_AGE_SECS`] after it was last
-//!   fetched, so one that can no longer be refreshed (logged out, key rotated,
-//!   host unreachable) goes away by itself.
+//!   fetched, so one that can no longer be refreshed goes away by itself.
 //! * The refresher only sends a credential it already holds
 //!   ([`jwt::cached_bearer`]): it never refreshes the login session, so it
 //!   cannot lose it or hold its lock. When the session's access token has
 //!   expired it waits a little for the command that started it to refresh it.
 //! * The credential goes only to the active host's own app URL, over HTTPS (or
 //!   to a loopback host) ([`safe_app_url`]).
-//! * One refresh per interval, also after a failure, and none when the cache
+//! * One refresh per interval, also after a failure and across parallel
+//!   commands ([`claim_refresh`]); none without a credential or when the cache
 //!   cannot be written.
+//! * A config file that does not parse is the command's to report, not this
+//!   module's: it then does nothing.
 //!
-//! Off when `CI` is set or `HOTDATA_NO_BILLING_NOTICE` is truthy.
+//! `HOTDATA_NO_BILLING_NOTICE` (any truthy value) turns it off.
 
 use crate::client::jwt;
 use crate::config;
 use crate::style::Stylize;
 use crate::util;
+use base64::Engine;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::path::PathBuf;
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -50,8 +60,10 @@ const NOTICE_MAX_AGE_SECS: u64 = 24 * 3600;
 /// Bound on the background fetch (nobody waits on it).
 const NETWORK_TIMEOUT_SECS: u64 = 10;
 /// How long the refresher waits for a usable credential, and how often it looks.
-const CREDENTIAL_WAIT: Duration = Duration::from_secs(30);
+const CREDENTIAL_WAIT: Duration = Duration::from_secs(16);
 const CREDENTIAL_POLL: Duration = Duration::from_secs(2);
+/// A claim file older than this was left by a process that died.
+const STALE_CLAIM: Duration = Duration::from_secs(60);
 
 /// Set on the refresher process: refetch the cache and exit.
 const REFRESH_ENV: &str = "HOTDATA_BILLING_NOTICE_REFRESH";
@@ -68,7 +80,7 @@ pub struct Notice {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 struct Cache {
-    /// Which credential and workspace this is for ([`cache_key`]).
+    /// Which identity and workspace this is for ([`cache_key`]).
     key: String,
     /// When `notice` was last fetched (0: never).
     fetched_at: u64,
@@ -82,30 +94,96 @@ struct NoticeResponse {
     notice: Option<Notice>,
 }
 
-/// `.billing_notice_<host>_` in the config dir: the prefix of this host's cache
-/// files, one per [`cache_key`], so two credentials used in turn do not
-/// overwrite each other's cache (and refetch on every command).
-fn cache_prefix() -> Option<(PathBuf, String)> {
-    let host = config::active_profile_key();
-    let safe: String = host
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '.' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    Some((
-        config::config_dir().ok()?,
-        format!(".billing_notice_{safe}_"),
-    ))
+/// What one run needs from the config, read once.
+struct Context {
+    profile: config::ProfileConfig,
+    /// The app URL the credential may be sent to ([`safe_app_url`]).
+    app_url: String,
+    /// The config dir and this host's cache file prefix.
+    dir: PathBuf,
+    prefix: String,
 }
 
-fn cache_path(key: &str) -> Option<PathBuf> {
-    let (dir, prefix) = cache_prefix()?;
-    Some(dir.join(format!("{prefix}{key}.json")))
+impl Context {
+    /// None when there is nothing to do: the config does not parse, the host
+    /// has no usable app URL, or there is no config dir.
+    fn load() -> Option<Self> {
+        // `config::load` exits the process on a config that does not parse.
+        // That is the command's error to report, so check first and stay out.
+        let file = config::read_config().ok()?;
+        let active = config::resolve_active_host(&file);
+        let profile = config::load().ok()?;
+        let overridden = std::env::var("HOTDATA_APP_URL").is_ok_and(|v| !v.is_empty());
+        let app_url = safe_app_url(&profile, &active.host.name, overridden)?;
+        let safe: String = active
+            .host
+            .profile_key()
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '.' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        Some(Self {
+            profile,
+            app_url,
+            dir: config::config_dir().ok()?,
+            prefix: format!(".billing_notice_{safe}_"),
+        })
+    }
+
+    /// One cache file per [`cache_key`], so two credentials used in turn do
+    /// not overwrite each other's cache (and refetch on every command).
+    fn cache_path(&self, key: &str) -> PathBuf {
+        self.dir.join(format!("{}{key}.json", self.prefix))
+    }
+
+    fn claim_path(&self, key: &str) -> PathBuf {
+        self.dir.join(format!("{}{key}.claim", self.prefix))
+    }
+
+    fn read_cache(&self, key: &str) -> Option<Cache> {
+        let s = fs::read_to_string(self.cache_path(key)).ok()?;
+        serde_json::from_str(&s).ok()
+    }
+
+    /// Atomic, so a concurrent `hotdata` never reads a half-written file.
+    /// False when the cache cannot be written (read-only config dir).
+    fn write_cache(&self, cache: &Cache) -> bool {
+        let Ok(json) = serde_json::to_string(cache) else {
+            return false;
+        };
+        util::atomic_write(&self.cache_path(&cache.key), json.as_bytes(), 0o600).is_ok()
+    }
+
+    /// The configured API key, unless it is empty or the template value.
+    fn api_key(&self) -> Option<&str> {
+        self.profile
+            .api_key
+            .as_deref()
+            .filter(|k| !k.is_empty() && *k != "PLACEHOLDER")
+    }
+
+    /// Who the next request would be made as, without any network call: the
+    /// explicit API key, else the user of the saved login session (even when
+    /// its access token has expired), else the configured API key. None when
+    /// there is no credential at all.
+    fn identity(&self) -> Option<String> {
+        let explicit = matches!(
+            self.profile.api_key_source,
+            config::ApiKeySource::Flag | config::ApiKeySource::Env
+        );
+        if explicit && let Some(key) = self.api_key() {
+            return Some(identity_of_bearer(key));
+        }
+        match jwt::load_session() {
+            Some(session) => jwt_subject(&session.access_token).map(|sub| format!("sub:{sub}")),
+            None => self.api_key().map(identity_of_bearer),
+        }
+    }
 }
 
 fn now_secs() -> u64 {
@@ -113,39 +191,6 @@ fn now_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
-}
-
-fn read_cache(key: &str) -> Option<Cache> {
-    let s = fs::read_to_string(cache_path(key)?).ok()?;
-    serde_json::from_str(&s).ok()
-}
-
-/// Atomic, so a concurrent `hotdata` never reads a half-written file. False
-/// when the cache cannot be written (read-only config dir).
-fn write_cache(cache: &Cache) -> bool {
-    let Some(path) = cache_path(&cache.key) else {
-        return false;
-    };
-    let Ok(json) = serde_json::to_string(cache) else {
-        return false;
-    };
-    util::atomic_write(&path, json.as_bytes(), 0o600).is_ok()
-}
-
-/// Drop this host's cached notices. Called on `hotdata auth ...`: the account
-/// may change.
-pub fn forget() {
-    let Some((dir, prefix)) = cache_prefix() else {
-        return;
-    };
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        if entry.file_name().to_string_lossy().starts_with(&prefix) {
-            let _ = fs::remove_file(entry.path());
-        }
-    }
 }
 
 fn truthy(value: &str) -> bool {
@@ -156,31 +201,41 @@ fn truthy(value: &str) -> bool {
 }
 
 fn disabled() -> bool {
-    std::env::var_os("CI").is_some()
+    !std::io::stderr().is_terminal()
         || std::env::var("HOTDATA_NO_BILLING_NOTICE").is_ok_and(|v| truthy(&v))
 }
 
-/// The explicit API key for this invocation (`--api-key`, `HOTDATA_API_KEY`),
-/// the one case where the bearer is not the saved login.
-fn explicit_key(profile: &config::ProfileConfig) -> Option<&str> {
-    matches!(
-        profile.api_key_source,
-        config::ApiKeySource::Flag | config::ApiKeySource::Env
-    )
-    .then(|| profile.api_key.as_deref())
-    .flatten()
-    .filter(|k| !k.is_empty())
+/// The `sub` claim of a JWT (the user it was issued to), unverified: it only
+/// names a cache file.
+fn jwt_subject(token: &str) -> Option<String> {
+    let mut parts = token.split('.');
+    let (_, payload, _) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() {
+        return None;
+    }
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload.trim_end_matches('='))
+        .ok()?;
+    let claims: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    match claims.get("sub")? {
+        serde_json::Value::String(s) if !s.is_empty() => Some(s.clone()),
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
 }
 
-/// Fingerprint of who is asking (an explicit API key, or the saved login) and
-/// for which workspace. The notice is per organization, so a cache written for
-/// one must not be shown to another.
-fn cache_key(profile: &config::ProfileConfig, workspace: Option<&str>) -> String {
-    let who = match explicit_key(profile) {
-        Some(key) => format!("key:{key}"),
-        None => format!("login:{}", profile.api_key.as_deref().unwrap_or("")),
-    };
-    let digest = Sha256::digest(format!("{who}\n{}", workspace.unwrap_or("")).as_bytes());
+/// Who a bearer acts as: the user of a session JWT, else the API key itself.
+fn identity_of_bearer(token: &str) -> String {
+    match jwt_subject(token) {
+        Some(sub) => format!("sub:{sub}"),
+        None => format!("key:{token}"),
+    }
+}
+
+/// Fingerprint of who is asking and for which workspace. The notice is per
+/// organization, so a cache written for one must not be shown to another.
+fn cache_key(identity: &str, workspace: Option<&str>) -> String {
+    let digest = Sha256::digest(format!("{identity}\n{}", workspace.unwrap_or("")).as_bytes());
     digest.iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
 
@@ -203,11 +258,6 @@ fn safe_app_url(
         || host == "127.0.0.1"
         || host == "[::1]";
     (url.scheme() == "https" || (url.scheme() == "http" && loopback)).then(|| app_url.to_string())
-}
-
-fn active_safe_app_url(profile: &config::ProfileConfig) -> Option<String> {
-    let overridden = std::env::var("HOTDATA_APP_URL").is_ok_and(|v| !v.is_empty());
-    safe_app_url(profile, &config::active_host().host.name, overridden)
 }
 
 fn fetch_from(app_url: &str, token: &str, workspace: Option<&str>) -> Option<Option<Notice>> {
@@ -257,6 +307,30 @@ fn pending(cache: Option<Cache>, key: &str, now: u64) -> Cache {
     }
 }
 
+/// Take the right to start a refresh, by creating `path` (create-new is atomic
+/// across processes). Held only while [`pending`] is written, so of several
+/// commands started together one wins and the rest find the cache no longer
+/// due. A claim left by a dead process is replaced once it is stale. False
+/// when another command holds it or the directory cannot be written.
+fn claim_refresh(path: &Path) -> bool {
+    let create = || {
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .is_ok()
+    };
+    if create() {
+        return true;
+    }
+    let stale = fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age > STALE_CLAIM);
+    stale && fs::remove_file(path).is_ok() && create()
+}
+
 fn render(notice: &Notice) -> String {
     match &notice.billing_url {
         Some(url) => format!("warning: {}\n  {url}", notice.message),
@@ -304,18 +378,13 @@ pub fn refresh_if_requested() {
 fn refresh() -> Option<()> {
     let key = std::env::var(REFRESH_KEY_ENV).ok()?;
     let workspace = std::env::var(REFRESH_WORKSPACE_ENV).ok();
-    let profile = config::load().ok()?;
-    let app_url = active_safe_app_url(&profile)?;
-    let api_key = profile
-        .api_key
-        .as_deref()
-        .filter(|k| !k.is_empty() && *k != "PLACEHOLDER");
+    let ctx = Context::load()?;
     // A login session's access token lasts minutes, so it is often expired
     // when a command starts. That command refreshes it; wait for the result
     // rather than spend the refresh token from here.
     let deadline = std::time::Instant::now() + CREDENTIAL_WAIT;
     let token = loop {
-        if let Some(token) = jwt::cached_bearer(&profile, api_key) {
+        if let Some(token) = jwt::cached_bearer(&ctx.profile, ctx.api_key()) {
             break token;
         }
         if std::time::Instant::now() >= deadline {
@@ -323,14 +392,19 @@ fn refresh() -> Option<()> {
         }
         std::thread::sleep(CREDENTIAL_POLL);
     };
-    let notice = fetch_from(&app_url, &token, workspace.as_deref())?;
+    // The account may have changed since this refresh was started (a login as
+    // someone else): the answer then belongs under another key, so drop it.
+    if cache_key(&identity_of_bearer(&token), workspace.as_deref()) != key {
+        return None;
+    }
+    let notice = fetch_from(&ctx.app_url, &token, workspace.as_deref())?;
     let now = now_secs();
     let interval = if notice.is_some() {
         NOTICE_CHECK_INTERVAL_SECS
     } else {
         CHECK_INTERVAL_SECS
     };
-    write_cache(&Cache {
+    ctx.write_cache(&Cache {
         key,
         fetched_at: now,
         next_check_at: now + interval,
@@ -339,7 +413,7 @@ fn refresh() -> Option<()> {
     Some(())
 }
 
-/// Print the cached warning for this credential and workspace, and start a
+/// Print the cached warning for this identity and workspace, and start a
 /// background refresh when one is due. No network here; never fails or exits.
 ///
 /// The workspace is `HOTDATA_WORKSPACE`, else the saved current one. A one-off
@@ -349,24 +423,37 @@ pub fn warn_if_past_due() {
     if disabled() {
         return;
     }
-    let Ok(profile) = config::load() else {
+    let Some(ctx) = Context::load() else {
         return;
     };
-    if active_safe_app_url(&profile).is_none() {
+    let Some(identity) = ctx.identity() else {
         return;
-    }
+    };
     let workspace = std::env::var("HOTDATA_WORKSPACE")
         .ok()
         .filter(|w| !w.is_empty())
-        .or_else(|| profile.current_workspace_id());
+        .or_else(|| ctx.profile.current_workspace_id());
     let workspace = workspace.as_deref();
-    let key = cache_key(&profile, workspace);
+    let key = cache_key(&identity, workspace);
     let now = now_secs();
-    let cache = read_cache(&key);
+    let cache = ctx.read_cache(&key);
     if let Some(notice) = notice_to_show(cache.as_ref(), &key, now) {
         eprintln!("{}", render(notice).yellow());
     }
-    if refresh_due(cache.as_ref(), &key, now) && write_cache(&pending(cache, &key, now)) {
+    if !refresh_due(cache.as_ref(), &key, now) {
+        return;
+    }
+    let claim = ctx.claim_path(&key);
+    if !claim_refresh(&claim) {
+        return;
+    }
+    // Another command may have started the refresh between the read above and
+    // the claim: look again now that this one holds it.
+    let cache = ctx.read_cache(&key);
+    let start =
+        refresh_due(cache.as_ref(), &key, now) && ctx.write_cache(&pending(cache, &key, now));
+    let _ = fs::remove_file(&claim);
+    if start {
         spawn_refresh(&key, workspace);
     }
 }
@@ -374,7 +461,7 @@ pub fn warn_if_past_due() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{ApiKeySource, ProfileConfig};
+    use crate::config::ProfileConfig;
 
     fn notice() -> Notice {
         Notice {
@@ -397,6 +484,11 @@ mod tests {
             app_url: Some(app_url.to_string()),
             ..Default::default()
         }
+    }
+
+    fn jwt_for(claims: &str) -> String {
+        let b64 = |s: &str| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(s);
+        format!("{}.{}.sig", b64(r#"{"alg":"RS256"}"#), b64(claims))
     }
 
     #[test]
@@ -432,34 +524,50 @@ mod tests {
         assert_eq!(p.next_check_at, 6_000 + NOTICE_CHECK_INTERVAL_SECS);
         // So a refresh that keeps failing lets the notice age out.
         assert!(notice_to_show(Some(&p), "a", 1_000 + NOTICE_MAX_AGE_SECS).is_none());
+        // And once written, parallel commands no longer see a refresh as due.
+        assert!(!refresh_due(Some(&p), "a", 6_000));
 
         let other = pending(Some(c), "b", 6_000);
         assert_eq!((other.notice, other.fetched_at), (None, 0));
     }
 
     #[test]
-    fn cache_key_separates_credentials_and_workspaces() {
-        let login = ProfileConfig::default();
-        let key_a = ProfileConfig {
-            api_key: Some("key-a".into()),
-            api_key_source: ApiKeySource::Env,
-            ..Default::default()
-        };
-        let key_b = ProfileConfig {
-            api_key: Some("key-b".into()),
-            api_key_source: ApiKeySource::Flag,
-            ..Default::default()
-        };
-        let base = cache_key(&login, Some("ws1"));
-        assert_eq!(base, cache_key(&login, Some("ws1")));
-        assert_ne!(base, cache_key(&login, Some("ws2")));
-        assert_ne!(base, cache_key(&login, None));
-        assert_ne!(base, cache_key(&key_a, Some("ws1")));
-        assert_ne!(
-            cache_key(&key_a, Some("ws1")),
-            cache_key(&key_b, Some("ws1"))
-        );
-        assert!(!base.contains("key"));
+    fn only_one_command_claims_a_refresh() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("x.claim");
+        assert!(claim_refresh(&path));
+        assert!(!claim_refresh(&path));
+        fs::remove_file(&path).unwrap();
+        assert!(claim_refresh(&path));
+        // Nowhere to write: no claim, so no refresh is started.
+        assert!(!claim_refresh(
+            &tmp.path().join("missing-dir").join("x.claim")
+        ));
+    }
+
+    #[test]
+    fn identity_is_the_session_user_or_the_api_key() {
+        let a1 = jwt_for(r#"{"sub":"user_a","exp":1}"#);
+        let a2 = jwt_for(r#"{"sub":"user_a","exp":2}"#);
+        let b = jwt_for(r#"{"sub":"user_b","exp":1}"#);
+        // A refreshed token of the same user keeps the identity; another user does not.
+        assert_eq!(identity_of_bearer(&a1), "sub:user_a");
+        assert_eq!(identity_of_bearer(&a1), identity_of_bearer(&a2));
+        assert_ne!(identity_of_bearer(&a1), identity_of_bearer(&b));
+        assert_eq!(identity_of_bearer("plainkey"), "key:plainkey");
+        assert_eq!(identity_of_bearer("a.b.c"), "key:a.b.c");
+        assert_eq!(jwt_subject(&jwt_for(r#"{"exp":1}"#)), None);
+    }
+
+    #[test]
+    fn cache_key_separates_identities_and_workspaces() {
+        let base = cache_key("sub:user_a", Some("ws1"));
+        assert_eq!(base, cache_key("sub:user_a", Some("ws1")));
+        assert_ne!(base, cache_key("sub:user_a", Some("ws2")));
+        assert_ne!(base, cache_key("sub:user_a", None));
+        assert_ne!(base, cache_key("sub:user_b", Some("ws1")));
+        assert_ne!(base, cache_key("key:secret", Some("ws1")));
+        assert!(!cache_key("key:secret", None).contains("secret"));
     }
 
     #[test]

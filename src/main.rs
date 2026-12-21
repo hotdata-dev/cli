@@ -208,11 +208,9 @@ fn main() {
 
     // Warn (stderr only, never blocks or waits) when the org's payment
     // is past due and the API will be paused once the grace period ends. Same
-    // API-touching commands as above, minus `auth`: the account may change
-    // there, so those drop the cached notice instead.
-    if matches!(&cli.command, Some(Commands::Auth { .. })) {
-        commands::billing_notice::forget();
-    } else if gate_update {
+    // API-touching commands as above, minus `auth` (it manages the credential
+    // the notice is looked up with).
+    if gate_update && !matches!(&cli.command, Some(Commands::Auth { .. })) {
         commands::billing_notice::warn_if_past_due();
     }
 
