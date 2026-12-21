@@ -313,34 +313,6 @@ pub fn refresh(
     ))
 }
 
-/// The session's access token, when it is still valid past the refresh leeway.
-fn usable_token(session: &Session, now: u64) -> Option<String> {
-    (!session.access_token.is_empty() && now + REFRESH_LEEWAY_SECONDS < session.access_expires_at)
-        .then(|| session.access_token.clone())
-}
-
-/// The bearer [`ensure_access_token`] would return without any network call or
-/// write: an explicit API key, a session access token that is still valid, or
-/// the configured API key. `None` when the session would need a refresh. For
-/// background work that must not spend the refresh token or hold the session
-/// lock.
-pub fn cached_bearer(
-    profile: &config::ProfileConfig,
-    api_key_fallback: Option<&str>,
-) -> Option<String> {
-    if matches!(
-        profile.api_key_source,
-        config::ApiKeySource::Flag | config::ApiKeySource::Env
-    ) && let Some(api_key) = api_key_fallback
-    {
-        return Some(api_key.to_string());
-    }
-    match load_session() {
-        Some(session) => usable_token(&session, now_unix()),
-        None => api_key_fallback.map(str::to_string),
-    }
-}
-
 /// Return a valid access token, refreshing the PKCE session as needed or
 /// falling back to a raw API key.
 ///
@@ -371,6 +343,12 @@ pub fn ensure_access_token(
     ) && let Some(api_key) = api_key_fallback
     {
         return Ok(api_key.to_string());
+    }
+
+    fn usable_token(session: &Session, now: u64) -> Option<String> {
+        (!session.access_token.is_empty()
+            && now + REFRESH_LEEWAY_SECONDS < session.access_expires_at)
+            .then(|| session.access_token.clone())
     }
 
     // 1) Cached session is still good — read-only fast path, no lock.

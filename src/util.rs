@@ -241,6 +241,9 @@ pub fn send_debug_with_redaction(
         log_request_struct(&request, body_for_log);
     }
     let resp = client.execute(request)?;
+    // Every raw control-plane call comes through here, so this is where a
+    // response that carries the past-due billing notice is noticed.
+    crate::commands::billing_notice::show(resp.headers());
     Ok(debug_response_redacted(resp, response_redact_keys))
 }
 

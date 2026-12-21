@@ -376,6 +376,7 @@ Config lives at `~/.hotdata/config.yml`; saved hosts (`manage host`) live in
 | `HOTDATA_WORKSPACE` | Lock every command to one workspace (`workspaces use` refuses while set) | |
 | `HOTDATA_DATABASE` | Database to use when `-d/--database` is not given; overrides the saved current database | |
 | `HOTDATA_NO_UPDATE_CHECK` | Skip the interactive new-release check | |
+| `HOTDATA_NO_BILLING_NOTICE` | Hide the warning shown while the organization's payment is past due | |
 | `HOTDATA_CONFIG_DIR` | Where config and credentials live | `~/.hotdata` |
 | `HOTDATA_UPLOAD_CONCURRENCY` | Parallel parts for multipart uploads in `databases load` | `12` |
 | `HOTDATA_API_URL` | API base URL; overrides the saved host | the saved host's |
