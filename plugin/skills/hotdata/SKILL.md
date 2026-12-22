@@ -542,6 +542,8 @@ The installer places a prebuilt binary at `~/.hotdata/cli/hotdata` (or uses Home
 
 A newer release can be incompatible with the API, so in an **interactive terminal** the CLI checks for a new release before running any API-touching command and prompts to upgrade. Declining (or `Ctrl-D`) exits without running the command — `hotdata manage upgrade` is then required to continue. The check is a **no-op in non-interactive sessions** (no TTY, `--no-input`, or `HOTDATA_NO_UPDATE_CHECK` set), so typical agent and CI usage is never blocked; set `HOTDATA_NO_UPDATE_CHECK=1` to disable it entirely.
 
+**Billing messages.** A `402` error means the organization's billing needs attention: no payment method yet, or the subscription has ended. The error text says which; an organization owner fixes it on the billing page of the web app, and the command works again afterwards. Do not retry in a loop. While a payment is past due, an **interactive terminal** also prints a one-line `warning:` on stderr after a command's output (never in non-interactive sessions; `HOTDATA_NO_BILLING_NOTICE=1` hides it). The warning does not change the command's result or exit code.
+
 ### Auth
 ```
 hotdata auth login            # Browser-based login
