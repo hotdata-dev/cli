@@ -95,7 +95,7 @@ fn send_once(
         );
     // Same header every other /v1 call carries: the gateway ranks a longer
     // path prefix above a header match, so /v1/support keeps routing here
-    // (not to a workspace's runtimedb worker) even with it present.
+    // (not to a workspace's query worker) even with it present.
     if let Some(ws) = workspace_id {
         builder = builder.header("X-Workspace-Id", ws);
     }

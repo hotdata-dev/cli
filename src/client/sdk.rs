@@ -421,7 +421,7 @@ where
     rt().block_on(fut).map_err(ApiError::from_sdk)
 }
 
-/// Scale state of a workspace's runtimedb worker, as reported by the
+/// Scale state of a workspace's query worker, as reported by the
 /// always-warm control plane. Used only to upgrade a spinner message on a
 /// cold start — it never affects control flow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -795,7 +795,7 @@ impl Api {
         })
     }
 
-    /// Best-effort probe of the scoped workspace's runtimedb scale state, via
+    /// Best-effort probe of the scoped workspace's worker scale state, via
     /// the control-plane `GET /v1/workspaces/{id}/runtime/status` endpoint.
     ///
     /// Returns [`RuntimeState::Unknown`] on any failure (no workspace scope,
@@ -1230,7 +1230,7 @@ fn scoped_workspace() -> Option<String> {
 }
 
 /// True for the scale-to-zero proxy's "no route" response: a 404 whose body
-/// is exactly the plain-text `Not Found` (`http.StatusText(404)`). RuntimeDB
+/// is exactly the plain-text `Not Found` (`http.StatusText(404)`). The query engine
 /// and the control plane always answer with a JSON envelope, so this shape
 /// means the request never reached a workspace backend — typically because the
 /// workspace's route has not been created yet (still provisioning).
@@ -1419,7 +1419,7 @@ mod tests {
         let nf = reqwest::StatusCode::NOT_FOUND;
         assert!(is_route_not_found(nf, "Not Found"));
         assert!(is_route_not_found(nf, "Not Found\n"));
-        // A JSON 404 from runtimedb/control plane is a real "not found".
+        // A JSON 404 from the query engine/control plane is a real "not found".
         assert!(!is_route_not_found(
             nf,
             r#"{"error":"workspace_not_found"}"#
@@ -1594,7 +1594,7 @@ mod tests {
 
     #[test]
     fn format_fail_message_403_access_denied_adds_database_token_hint() {
-        // The runtimedb allow-list guard returns this for a database API token
+        // The server allow-list guard returns this for a database API token
         // calling a non-allowed endpoint.
         let body = r#"{"error":{"code":"ACCESS_DENIED","message":"This credential is limited to creating databases, querying, uploading data, and creating schemas/tables"}}"#;
         let msg = format_fail_message(

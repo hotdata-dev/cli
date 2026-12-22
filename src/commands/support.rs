@@ -646,7 +646,7 @@ fn success_table(issue: &SupportIssue, replay: bool, logs_attached: bool) -> Str
 /// The support endpoint's error envelope is flat (`{"error":
 /// "workspace_not_found"}`) — the code IS the string, unlike the nested
 /// `{"error": {"code", "message"}}` shape `util::error_code` expects
-/// (RuntimeDB/ingest style). Falls back to the nested shape too, in case the
+/// (query engine/ingest style). Falls back to the nested shape too, in case the
 /// webapp ever wraps it that way instead.
 fn support_error_code(body: &str) -> Option<String> {
     let v: serde_json::Value = serde_json::from_str(body).ok()?;

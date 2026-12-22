@@ -428,7 +428,7 @@ pub fn format_date(s: &str) -> String {
 pub fn api_error(body: String) -> String {
     if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) {
         // Shapes in the wild:
-        //   {"error": {"code", "message", "details"}} — RuntimeDB / ingest-style
+        //   {"error": {"code", "message", "details"}} — query engine / ingest-style
         //   {"error": "snake_case_code", "detail": "..."}
         //                                             — control plane; `detail` is the
         //                                               sentence to show (billing 402s)
@@ -523,7 +523,7 @@ pub fn error_detail(body: &str, key: &str) -> Option<String> {
 }
 
 /// True when an error response body carries `error.code == "ACCESS_DENIED"` —
-/// the gateway/runtimedb signal that the credential's allow-list forbids the
+/// the gateway/query-engine signal that the credential's allow-list forbids the
 /// operation (e.g. a database API token calling a non-allowed endpoint).
 pub fn is_access_denied(body: &str) -> bool {
     error_code(body).as_deref() == Some("ACCESS_DENIED")
@@ -648,7 +648,7 @@ mod tests {
 
     #[test]
     fn api_error_prefers_nested_message_over_code() {
-        // RuntimeDB-style nested shape — use the human message verbatim.
+        // Query-engine nested shape — use the human message verbatim.
         let body = r#"{"error": {"message": "Query qrun_x not found"}}"#.to_string();
         assert_eq!(api_error(body), "Query qrun_x not found");
     }

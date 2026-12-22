@@ -54,10 +54,10 @@ pub enum ContextCommands {
     },
 }
 
-/// Matches runtimedb `MAX_TABLE_NAME_LENGTH` / `validate_table_name` rules for context keys.
+/// Matches the server `MAX_TABLE_NAME_LENGTH` / `validate_table_name` rules for context keys.
 pub const MAX_CONTEXT_NAME_LEN: usize = 128;
 
-/// Matches runtimedb workspace context content cap.
+/// Matches the server workspace context content cap.
 pub const MAX_CONTEXT_CONTENT_CHARS: usize = 512_000;
 
 static RESERVED_WORDS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
@@ -116,7 +116,7 @@ pub fn normalize_context_cli_name(name: &str) -> String {
 }
 
 /// Validates a context stem (API `name` and basename before `.md`).
-/// Same rules as runtimedb `validate_table_name`.
+/// Same rules as the server `validate_table_name`.
 pub fn validate_context_stem(name: &str) -> Result<(), String> {
     if name.is_empty() {
         return Err("name cannot be empty".into());
