@@ -241,6 +241,9 @@ pub fn send_debug_with_redaction(
         log_request_struct(&request, body_for_log);
     }
     let resp = client.execute(request)?;
+    // Raw control-plane calls come through here: keep a past-due billing
+    // notice the response carries, to print when the command exits.
+    crate::commands::billing_notice::note(resp.headers());
     Ok(debug_response_redacted(resp, response_redact_keys))
 }
 

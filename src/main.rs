@@ -130,6 +130,10 @@ fn restore_default_sigpipe() {
     unsafe { signal(SIGPIPE, SIG_DFL) };
 }
 
+extern "C" fn print_billing_notice() {
+    commands::billing_notice::print_pending();
+}
+
 extern "C" fn print_database_footer() {
     use crate::style::Stylize;
     use std::io::IsTerminal;
@@ -157,6 +161,9 @@ fn main() {
     // from inside the parser. Safety: `atexit` is async-signal-safe;
     // the callback only reads env vars / files and writes to stderr.
     unsafe { atexit(print_database_footer) };
+    // Same mechanism for the past-due billing notice: printed once, after the
+    // command's own output. The callback only reads a static and writes to stderr.
+    unsafe { atexit(print_billing_notice) };
 
     dotenvy::dotenv().ok();
     let cli = Cli::parse();
