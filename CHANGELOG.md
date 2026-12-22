@@ -732,7 +732,7 @@ do not exist in earlier versions.
 
 ### 🚀 Features
 
-- *(cli)* Show "waking up worker" hint on KEDA cold starts (#167)
+- *(cli)* Show "waking up worker" hint on cold starts (#167)
 - *(datasets)* [**breaking**] Remove datasets commands and dataset feature surface (#166)
 - *(usage)* Add `hotdata usage` command (#174)
 
@@ -1027,7 +1027,7 @@ do not exist in earlier versions.
 
 ### 🐛 Bug Fixes
 
-- *(datasets)* Match runtimedb response shape on update
+- *(datasets)* Match the API response shape on update
 - *(datasets)* Drop synthetic schema_name on update output
 - *(datasets)* Restore eprintln for "Dataset updated" status line
 - *(skills)* Complete partial installs and improve status output
