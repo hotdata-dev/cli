@@ -1,11 +1,12 @@
 //! Past-due billing warning.
 //!
-//! When an organization's payment fails, the API keeps working for a grace
-//! period and then answers `402 payment_past_due`. During the grace period the
-//! control plane adds three headers to responses the CLI already asks it for:
+//! When an organization's payment fails, the API keeps working while the
+//! payment is retried. If the retries run out the subscription ends, and the
+//! API then answers `402`. While the payment is past due the control plane
+//! adds three headers to responses the CLI already asks it for:
 //!
 //! * `X-Hotdata-Billing-Notice`: the message;
-//! * `X-Hotdata-Billing-Notice-Until`: the Unix time the pause starts;
+//! * `X-Hotdata-Billing-Notice-Until`: the Unix time the pause is expected;
 //! * `X-Hotdata-Billing-Url`: where an owner fixes it.
 //!
 //! [`note`] keeps the message when a response carries them, and
@@ -21,7 +22,7 @@
 //! through the generated SDK client (`workspaces list`, and everything on the
 //! data plane) do not pass through here: the SDK returns the body only, and
 //! the data plane sends no notice. So the warning shows on some commands, not all;
-//! once the organization is paused the API's own `402` says why.
+//! once the subscription has ended the API's own `402` says why.
 //!
 //! Human convenience only, on the update check's rule: an interactive session
 //! with stderr on a terminal, and nothing once `HOTDATA_NO_BILLING_NOTICE` is
