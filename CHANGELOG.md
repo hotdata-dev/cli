@@ -1,3 +1,21 @@
+## [0.52.0] - 2026-12-22
+
+### 🚀 Features
+
+- Warn when the organization's payment is past due (#423)
+
+### 🐛 Bug Fixes
+
+- Show the server's detail for a flat API error (#424)
+
+### 💼 Other
+
+- Drop backend component names from comments (#425)
+- Keep backend component names out of release notes (#426)
+
+### 📚 Documentation
+
+- *(skill)* Explain billing errors and the past-due warning (#427)
 ## [0.51.0] - 2026-12-20
 
 ### 🐛 Bug Fixes
