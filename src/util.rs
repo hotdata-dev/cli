@@ -427,8 +427,11 @@ pub fn format_date(s: &str) -> String {
 
 pub fn api_error(body: String) -> String {
     if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) {
-        // Three shapes in the wild:
+        // Shapes in the wild:
         //   {"error": {"code", "message", "details"}} — RuntimeDB / ingest-style
+        //   {"error": "snake_case_code", "detail": "..."}
+        //                                             — Django-style; `detail` is the
+        //                                               sentence to show (billing 402s)
         //   {"error": "snake_case_code"}              — Django-style (e.g. workspace endpoints)
         //   {"detail": "..."}                         — FastAPI's framework-level rejections
         //                                               (malformed body, unhandled 422)
@@ -436,6 +439,14 @@ pub fn api_error(body: String) -> String {
             return m.to_string();
         }
         if let Some(code) = v["error"].as_str() {
+            // The server's own sentence beats a code turned into words: it says what to do.
+            if let Some(d) = v["detail"]
+                .as_str()
+                .map(str::trim)
+                .filter(|d| !d.is_empty())
+            {
+                return d.to_string();
+            }
             return humanize_error_code(code);
         }
         if let Some(d) = v["detail"].as_str() {
@@ -620,6 +631,19 @@ mod tests {
         // as a readable sentence, not a raw JSON blob.
         let body = r#"{"error": "workspace_not_found"}"#.to_string();
         assert_eq!(api_error(body), "Workspace not found");
+    }
+
+    #[test]
+    fn api_error_prefers_detail_over_a_flat_code() {
+        // A billing 402: the detail says what to do; "Subscription inactive" does not.
+        let body = r#"{"error": "subscription_inactive", "detail": "Your subscription is not active. An organization owner must reactivate billing on the billing page before the API can be used."}"#.to_string();
+        assert_eq!(
+            api_error(body),
+            "Your subscription is not active. An organization owner must reactivate billing on the billing page before the API can be used."
+        );
+        // An empty detail falls back to the code.
+        let body = r#"{"error": "subscription_inactive", "detail": "  "}"#.to_string();
+        assert_eq!(api_error(body), "Subscription inactive");
     }
 
     #[test]
