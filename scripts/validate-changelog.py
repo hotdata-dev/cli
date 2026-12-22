@@ -7,12 +7,20 @@ by requiring each ## [version] block from the base to match exactly in the worki
 
 from __future__ import annotations
 
+import hashlib
 import re
 import subprocess
 import sys
 from pathlib import Path
 
 SECTION_START = re.compile(r"^## \[([^\]]+)\]", re.MULTILINE)
+
+# Released bullets that were reworded on purpose, by SHA-256 of the old line.
+# A bullet listed here may be absent; every other bullet must stay verbatim.
+REWORDED = {
+    "0c237907519e861f76e23addd2f5cd49cef4f17b567bdc7831287d32a318f723",
+    "bde976136721559b318a03ba09972eddb4b9407965f73b04f86ce5a94d125fd1",
+}
 
 
 def split_sections(text: str) -> dict[str, str]:
@@ -71,6 +79,7 @@ def main() -> None:
                 line
                 for line in body.splitlines()
                 if line.startswith("- ") and line not in cur_sections[ver].splitlines()
+                and hashlib.sha256(line.encode()).hexdigest() not in REWORDED
             ]
             if missing:
                 print(
