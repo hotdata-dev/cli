@@ -1404,7 +1404,7 @@ Second paragraph.
     #[test]
     fn error_message_no_code_includes_the_server_text() {
         // No stable `error.code`/flat code at all, but the body still says
-        // something useful (a FastAPI-style `detail`) — don't drop it.
+        // something useful (a `detail`) — don't drop it.
         let e = SupportError::Http {
             status: 502,
             body: r#"{"detail":"upstream timeout"}"#.to_string(),

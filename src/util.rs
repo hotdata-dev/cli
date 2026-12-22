@@ -433,7 +433,7 @@ pub fn api_error(body: String) -> String {
         //                                             — control plane; `detail` is the
         //                                               sentence to show (billing 402s)
         //   {"error": "snake_case_code"}              — control plane (e.g. workspace endpoints)
-        //   {"detail": "..."}                         — FastAPI's framework-level rejections
+        //   {"detail": "..."}                         — framework-level rejections
         //                                               (malformed body, unhandled 422)
         if let Some(m) = v["error"]["message"].as_str() {
             return m.to_string();
@@ -452,7 +452,7 @@ pub fn api_error(body: String) -> String {
         if let Some(d) = v["detail"].as_str() {
             return d.to_string();
         }
-        // Pydantic validation errors: [{"loc": [...], "msg": "..."}, …].
+        // Validation errors: [{"loc": [...], "msg": "..."}, …].
         if let Some(items) = v["detail"].as_array() {
             let msgs: Vec<String> = items
                 .iter()
@@ -654,12 +654,12 @@ mod tests {
     }
 
     #[test]
-    fn api_error_reads_fastapi_detail_shapes() {
+    fn api_error_reads_detail_shapes() {
         // Framework-level rejections (malformed body, unhandled 422) never
         // reach the service's own error envelope.
         let body = r#"{"detail": "a drain appears to be running"}"#.to_string();
         assert_eq!(api_error(body), "a drain appears to be running");
-        // Pydantic validation errors arrive as a list of {loc, msg, type}.
+        // Validation errors arrive as a list of {loc, msg, type}.
         let body = r#"{"detail": [{"loc": ["body", "selector"], "msg": "field required"},
                                   {"loc": ["body", "type"], "msg": "unexpected value"}]}"#
             .to_string();

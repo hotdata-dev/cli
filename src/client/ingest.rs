@@ -94,7 +94,7 @@ impl IngestError {
     pub fn exit(&self) -> ! {
         use crate::style::Stylize;
         eprintln!("{}", format!("error: {}", self.message()).red());
-        // Cold-start / scale-to-zero hint: the worker sits behind KEDA.
+        // Cold-start / scale-to-zero hint: the worker scales to zero.
         if matches!(
             self,
             IngestError::Http {
@@ -262,7 +262,7 @@ pub struct IngestClient {
 
 impl IngestClient {
     /// Build a client for `workspace_id`. An explicit API key (`--api-key` /
-    /// `HOTDATA_API_KEY`) is sent as the bearer directly — the extAuth route
+    /// `HOTDATA_API_KEY`) is sent as the bearer directly — the gateway auth route
     /// accepts it everywhere and the create routes *require* it. Without one,
     /// fall back to the CLI's session JWT, which covers the read routes.
     pub fn new(workspace_id: &str) -> Self {
