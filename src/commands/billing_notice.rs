@@ -20,7 +20,7 @@
 //! support calls) and the runtime-status probe in `client::sdk`. Calls made
 //! through the generated SDK client (`workspaces list`, and everything on the
 //! data plane) do not pass through here: the SDK returns the body only, and
-//! RuntimeDB sends no notice. So the warning shows on some commands, not all;
+//! the data plane sends no notice. So the warning shows on some commands, not all;
 //! once the organization is paused the API's own `402` says why.
 //!
 //! Human convenience only, on the update check's rule: an interactive session
