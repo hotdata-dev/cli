@@ -430,9 +430,9 @@ pub fn api_error(body: String) -> String {
         // Shapes in the wild:
         //   {"error": {"code", "message", "details"}} — RuntimeDB / ingest-style
         //   {"error": "snake_case_code", "detail": "..."}
-        //                                             — Django-style; `detail` is the
+        //                                             — control plane; `detail` is the
         //                                               sentence to show (billing 402s)
-        //   {"error": "snake_case_code"}              — Django-style (e.g. workspace endpoints)
+        //   {"error": "snake_case_code"}              — control plane (e.g. workspace endpoints)
         //   {"detail": "..."}                         — FastAPI's framework-level rejections
         //                                               (malformed body, unhandled 422)
         if let Some(m) = v["error"]["message"].as_str() {
@@ -627,7 +627,7 @@ mod tests {
 
     #[test]
     fn api_error_humanizes_snake_case_code() {
-        // Django-style flat shape — `workspace_not_found` should render
+        // Flat control-plane shape — `workspace_not_found` should render
         // as a readable sentence, not a raw JSON blob.
         let body = r#"{"error": "workspace_not_found"}"#.to_string();
         assert_eq!(api_error(body), "Workspace not found");

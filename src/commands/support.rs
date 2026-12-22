@@ -643,7 +643,7 @@ fn success_table(issue: &SupportIssue, replay: bool, logs_attached: bool) -> Str
     lines.join("\n")
 }
 
-/// The support endpoint's error envelope is Django-flat (`{"error":
+/// The support endpoint's error envelope is flat (`{"error":
 /// "workspace_not_found"}`) — the code IS the string, unlike the nested
 /// `{"error": {"code", "message"}}` shape `util::error_code` expects
 /// (RuntimeDB/ingest style). Falls back to the nested shape too, in case the
