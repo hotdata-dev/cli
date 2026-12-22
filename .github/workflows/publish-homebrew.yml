@@ -50,11 +50,16 @@ jobs:
             brew update
             brew style --except-cops FormulaAudit/Homepage,FormulaAudit/Desc,FormulaAuditStrict --fix "Formula/${filename}" || true
 
-            # Add shell completions generation after the last bin.install line
+            # Add shell completions generation after the install_binary_aliases! call.
+            # That call is outside the per-platform `if` blocks, so every platform
+            # gets completions. The command is `hotdata manage completions <shell>`.
             if ! grep -q 'generate_completions_from_executable' "Formula/${filename}"; then
-              last_bin_install=$(grep -n 'bin\.install' "Formula/${filename}" | tail -1 | cut -d: -f1)
-              if [ -n "$last_bin_install" ]; then
-                sed -i "${last_bin_install}a\\    generate_completions_from_executable(bin/\"hotdata\", \"completions\")" "Formula/${filename}"
+              aliases_call=$(grep -n '^    install_binary_aliases!$' "Formula/${filename}" | tail -1 | cut -d: -f1)
+              if [ -n "$aliases_call" ]; then
+                sed -i "${aliases_call}a\\    generate_completions_from_executable(bin/\"hotdata\", \"manage\", \"completions\")" "Formula/${filename}"
+              else
+                echo "::error::install_binary_aliases! call not found in Formula/${filename}"
+                exit 1
               fi
             fi
 
