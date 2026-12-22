@@ -701,7 +701,7 @@ pub(crate) fn catalogs_in_scope(api: &Api, id: &str) -> Vec<String> {
 /// `GET /v1/databases` returns one capped page plus a `next_cursor`; the CLI
 /// shows and resolves against the whole workspace, so follow the cursor to the
 /// end. When `spinner` is `Some`, the first page is fetched via
-/// [`block_with_wakeup`] so a cold KEDA start surfaces a "waking up worker"
+/// [`block_with_wakeup`] so a cold start surfaces a "waking up worker"
 /// hint; the remaining pages (and the spinner-less id-only caller) use
 /// [`block`].
 fn list_all_databases(

@@ -384,7 +384,7 @@ impl ApiError {
                     msg = format!("{msg}\n{}", crate::commands::auth::no_login_hint(host));
                 }
                 // A bare plain-text "Not Found" on a workspace-scoped call is the
-                // gateway's KEDA interceptor saying it has no route for the
+                // gateway's scale-to-zero proxy saying it has no route for the
                 // workspace yet — which is what a freshly created workspace looks
                 // like until provisioning finishes (support#26). Ask the
                 // always-warm control plane why before printing a bare 404.
@@ -421,7 +421,7 @@ where
     rt().block_on(fut).map_err(ApiError::from_sdk)
 }
 
-/// KEDA scale state of a workspace's runtimedb worker, as reported by the
+/// Scale state of a workspace's query worker, as reported by the
 /// always-warm control plane. Used only to upgrade a spinner message on a
 /// cold start — it never affects control flow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -447,7 +447,7 @@ impl RuntimeState {
     }
 
     /// True when the worker is cold — i.e. the in-flight request is (or will be)
-    /// blocked waiting for KEDA to bring a replica up.
+    /// blocked waiting for a replica to come up.
     fn is_cold(self) -> bool {
         matches!(self, Self::Waking | Self::Asleep)
     }
@@ -795,7 +795,7 @@ impl Api {
         })
     }
 
-    /// Best-effort probe of the scoped workspace's runtimedb scale state, via
+    /// Best-effort probe of the scoped workspace's worker scale state, via
     /// the control-plane `GET /v1/workspaces/{id}/runtime/status` endpoint.
     ///
     /// Returns [`RuntimeState::Unknown`] on any failure (no workspace scope,
@@ -803,10 +803,10 @@ impl Api {
     /// their latency heuristic rather than surfacing an error.
     ///
     /// Deliberately omits the `X-Workspace-Id` header: that header is what the
-    /// gateway matches to route `/v1` traffic to the KEDA interceptor, and
+    /// gateway matches to route `/v1` traffic to the scale-to-zero proxy, and
     /// routing this probe there would wake the very worker we're asking about.
     /// Without it the request lands on the always-warm control plane, which
-    /// answers from Kubernetes state.
+    /// answers from cluster state.
     async fn probe_runtime_status(&self) -> RuntimeState {
         let Some(ws) = self.workspace_id.as_deref() else {
             return RuntimeState::Unknown;
@@ -1229,8 +1229,8 @@ fn scoped_workspace() -> Option<String> {
     SCOPED_WORKSPACE.lock().ok().and_then(|s| s.clone())
 }
 
-/// True for the KEDA HTTP interceptor's "no route" response: a 404 whose body
-/// is exactly the plain-text `Not Found` (`http.StatusText(404)`). RuntimeDB
+/// True for the scale-to-zero proxy's "no route" response: a 404 whose body
+/// is exactly the plain-text `Not Found` (`http.StatusText(404)`). The query engine
 /// and the control plane always answer with a JSON envelope, so this shape
 /// means the request never reached a workspace backend — typically because the
 /// workspace's route has not been created yet (still provisioning).
@@ -1419,7 +1419,7 @@ mod tests {
         let nf = reqwest::StatusCode::NOT_FOUND;
         assert!(is_route_not_found(nf, "Not Found"));
         assert!(is_route_not_found(nf, "Not Found\n"));
-        // A JSON 404 from runtimedb/control plane is a real "not found".
+        // A JSON 404 from the query engine/control plane is a real "not found".
         assert!(!is_route_not_found(
             nf,
             r#"{"error":"workspace_not_found"}"#
@@ -1594,7 +1594,7 @@ mod tests {
 
     #[test]
     fn format_fail_message_403_access_denied_adds_database_token_hint() {
-        // The runtimedb allow-list guard returns this for a database API token
+        // The server allow-list guard returns this for a database API token
         // calling a non-allowed endpoint.
         let body = r#"{"error":{"code":"ACCESS_DENIED","message":"This credential is limited to creating databases, querying, uploading data, and creating schemas/tables"}}"#;
         let msg = format_fail_message(
@@ -2722,7 +2722,7 @@ mod tests {
     fn probe_runtime_status_reads_state_without_workspace_header() {
         let mut server = mockito::Server::new();
         // The probe must hit the control-plane route *without* X-Workspace-Id,
-        // or the gateway would send it to the KEDA interceptor and wake the
+        // or the gateway would send it to the scale-to-zero proxy and wake the
         // worker we're only trying to inspect.
         let m = server
             .mock("GET", "/v1/workspaces/work-1/runtime/status")

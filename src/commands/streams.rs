@@ -531,7 +531,7 @@ fn busy_wait(headers: &reqwest::header::HeaderMap, attempt: u32) -> Duration {
         .min(MAX_BUSY_WAIT)
 }
 
-/// Whether append requests are gzip-compressed. Servers since runtimedb #2066
+/// Whether append requests are gzip-compressed. Newer servers
 /// take gzip bodies; older ones answer 400 (or a proxy 415). The first request
 /// finds out: `Unknown` sends gzip, and a 400/415 resends that batch plain.
 #[derive(Clone, Copy, Debug, PartialEq)]

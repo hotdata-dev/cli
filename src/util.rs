@@ -428,12 +428,12 @@ pub fn format_date(s: &str) -> String {
 pub fn api_error(body: String) -> String {
     if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) {
         // Shapes in the wild:
-        //   {"error": {"code", "message", "details"}} — RuntimeDB / ingest-style
+        //   {"error": {"code", "message", "details"}} — query engine / ingest-style
         //   {"error": "snake_case_code", "detail": "..."}
-        //                                             — Django-style; `detail` is the
+        //                                             — control plane; `detail` is the
         //                                               sentence to show (billing 402s)
-        //   {"error": "snake_case_code"}              — Django-style (e.g. workspace endpoints)
-        //   {"detail": "..."}                         — FastAPI's framework-level rejections
+        //   {"error": "snake_case_code"}              — control plane (e.g. workspace endpoints)
+        //   {"detail": "..."}                         — framework-level rejections
         //                                               (malformed body, unhandled 422)
         if let Some(m) = v["error"]["message"].as_str() {
             return m.to_string();
@@ -452,7 +452,7 @@ pub fn api_error(body: String) -> String {
         if let Some(d) = v["detail"].as_str() {
             return d.to_string();
         }
-        // Pydantic validation errors: [{"loc": [...], "msg": "..."}, …].
+        // Validation errors: [{"loc": [...], "msg": "..."}, …].
         if let Some(items) = v["detail"].as_array() {
             let msgs: Vec<String> = items
                 .iter()
@@ -523,7 +523,7 @@ pub fn error_detail(body: &str, key: &str) -> Option<String> {
 }
 
 /// True when an error response body carries `error.code == "ACCESS_DENIED"` —
-/// the gateway/runtimedb signal that the credential's allow-list forbids the
+/// the gateway/query-engine signal that the credential's allow-list forbids the
 /// operation (e.g. a database API token calling a non-allowed endpoint).
 pub fn is_access_denied(body: &str) -> bool {
     error_code(body).as_deref() == Some("ACCESS_DENIED")
@@ -627,7 +627,7 @@ mod tests {
 
     #[test]
     fn api_error_humanizes_snake_case_code() {
-        // Django-style flat shape — `workspace_not_found` should render
+        // Flat control-plane shape — `workspace_not_found` should render
         // as a readable sentence, not a raw JSON blob.
         let body = r#"{"error": "workspace_not_found"}"#.to_string();
         assert_eq!(api_error(body), "Workspace not found");
@@ -648,18 +648,18 @@ mod tests {
 
     #[test]
     fn api_error_prefers_nested_message_over_code() {
-        // RuntimeDB-style nested shape — use the human message verbatim.
+        // Query-engine nested shape — use the human message verbatim.
         let body = r#"{"error": {"message": "Query qrun_x not found"}}"#.to_string();
         assert_eq!(api_error(body), "Query qrun_x not found");
     }
 
     #[test]
-    fn api_error_reads_fastapi_detail_shapes() {
+    fn api_error_reads_detail_shapes() {
         // Framework-level rejections (malformed body, unhandled 422) never
         // reach the service's own error envelope.
         let body = r#"{"detail": "a drain appears to be running"}"#.to_string();
         assert_eq!(api_error(body), "a drain appears to be running");
-        // Pydantic validation errors arrive as a list of {loc, msg, type}.
+        // Validation errors arrive as a list of {loc, msg, type}.
         let body = r#"{"detail": [{"loc": ["body", "selector"], "msg": "field required"},
                                   {"loc": ["body", "type"], "msg": "unexpected value"}]}"#
             .to_string();

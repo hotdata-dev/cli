@@ -359,10 +359,10 @@ pub fn delete(workspace_id: &str, id: &str) {
 mod tests {
     use super::*;
 
-    /// Mirrors runtimedb's `EmbeddingProviderResponse` (see `runtimedb/openapi.yaml`).
+    /// Mirrors the API's `EmbeddingProviderResponse` (see the OpenAPI spec).
     /// If the server response shape changes, update this fixture in lockstep.
     #[test]
-    fn provider_deserializes_runtimedb_payload() {
+    fn provider_deserializes_api_payload() {
         let body = serde_json::json!({
             "id": "sys_emb_openai",
             "name": "openai",

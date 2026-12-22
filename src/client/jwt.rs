@@ -124,7 +124,7 @@ fn session_from_response(
 fn oauth_base(profile: &config::ProfileConfig) -> Result<String, String> {
     // DOT (`/o/authorize/`, `/o/token/`, …) is mounted on the webapp
     // (app_url), not the API. The api_url host typically only serves
-    // the `/v1` runtimedb routes.
+    // the `/v1` query routes.
     profile
         .app_url
         .as_deref()

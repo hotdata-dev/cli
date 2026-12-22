@@ -1655,7 +1655,7 @@ mod tests {
 
     #[test]
     fn a_description_written_across_lines_is_one_cell() {
-        // Pydantic descriptions are written as adjacent source strings and
+        // Schema descriptions are written as adjacent source strings and
         // arrive with the breaks in them. A cell keeping those breaks sets its
         // own row height instead of wrapping to the width the table gave it.
         let prop = serde_json::json!({
