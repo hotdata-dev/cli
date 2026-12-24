@@ -304,7 +304,7 @@ fn read_hosts_file() -> Result<HostsFile, String> {
 
 /// Locked read-modify-write on hosts.yml, under the same lock as config.yml.
 fn update_hosts(f: impl FnOnce(&mut HostsFile)) -> Result<(), String> {
-    let _lock = lock_file("config.lock");
+    let _lock = lock_file_strict("config.lock")?;
     let mut hosts = read_hosts_file()?;
     f(&mut hosts);
     let content =
@@ -435,52 +435,66 @@ fn write_config(config_path: &std::path::Path, content: &str) -> Result<(), Stri
 
 /// Exclusive advisory lock on `<config_dir>/<name>`, blocking until granted;
 /// released on drop. Serializes read-modify-write cycles on shared on-disk
-/// state (config.yml updates, session refresh) across concurrent `hotdata`
-/// processes. Best-effort by design: callers proceed unlocked when no lock
-/// can be taken — silently where flock simply isn't supported (some network
-/// mounts), with a warning for unexpected failures so broken locking doesn't
-/// masquerade as working.
-pub(crate) fn lock_file(name: &str) -> Option<Flock<File>> {
-    fn warn(name: &str, stage: &str, detail: impl std::fmt::Display) {
-        eprintln!(
-            "{}",
-            format!(
-                "warning: could not acquire {name} ({stage}: {detail}); proceeding without the lock"
-            )
-            .yellow()
-        );
-    }
-
-    let dir = match config_dir() {
-        Ok(dir) => dir,
-        Err(e) => {
-            warn(name, "config dir", e);
-            return None;
-        }
-    };
-    if let Err(e) = fs::create_dir_all(&dir) {
-        warn(name, "mkdir", e);
-        return None;
-    }
-    let f = match fs::OpenOptions::new()
+/// state (`config.yml`, `hosts.yml`) across concurrent `hotdata` processes.
+///
+/// Fails with an actionable error if the lock file cannot be opened or `flock`
+/// fails unexpectedly, so callers do not proceed unlocked and lose updates.
+/// When the filesystem does not support advisory locking (`ENOTSUP` / `ENOLCK`),
+/// emits a warning and returns `Ok(None)` to preserve compatibility.
+fn lock_file_strict(name: &str) -> Result<Option<Flock<File>>, String> {
+    let dir = config_dir().map_err(|e| format!("could not acquire {name} (config dir: {e})"))?;
+    fs::create_dir_all(&dir).map_err(|e| {
+        format!(
+            "could not acquire {name} (mkdir {}: {e}); check permissions or set HOTDATA_CONFIG_DIR",
+            dir.display()
+        )
+    })?;
+    let lock_path = dir.join(name);
+    let f = fs::OpenOptions::new()
         .create(true)
         .write(true)
         .truncate(false)
-        .open(dir.join(name))
-    {
-        Ok(f) => f,
-        Err(e) => {
-            warn(name, "open", e);
-            return None;
-        }
-    };
+        .open(&lock_path)
+        .map_err(|e| {
+            format!(
+                "could not acquire {name} (open {}: {e}); check permissions or set HOTDATA_CONFIG_DIR",
+                lock_path.display()
+            )
+        })?;
     match Flock::lock(f, FlockArg::LockExclusive) {
-        Ok(lock) => Some(lock),
-        // No flock support on this filesystem — degrade silently to the
-        // pre-lock behavior.
-        Err((_, Errno::ENOTSUP | Errno::ENOLCK)) => None,
-        Err((_, e)) => {
-            warn(name, "flock", e);
+        Ok(lock) => Ok(Some(lock)),
+        // No flock support on this filesystem — degrade with an explicit warning
+        // so callers know concurrent writes are not serialized.
+        Err((_, e @ (Errno::ENOTSUP | Errno::ENOLCK))) => {
+            eprintln!(
+                "{}",
+                format!(
+                    "warning: advisory file locking is unsupported on {} ({e}); \
+                     proceeding without {name} — concurrent updates are not concurrency-safe",
+                    dir.display()
+                )
+                .yellow()
+            );
+            Ok(None)
+        }
+        Err((_, e)) => Err(format!(
+            "could not acquire {name} (flock {}: {e}); check filesystem locking support or set HOTDATA_CONFIG_DIR",
+            lock_path.display()
+        )),
+    }
+}
+
+/// Best-effort wrapper around [`lock_file_strict`] for callers (such as
+/// `session.lock` refresh) that prefer warning and proceeding unlocked over
+/// failing the command.
+pub(crate) fn lock_file(name: &str) -> Option<Flock<File>> {
+    match lock_file_strict(name) {
+        Ok(lock) => lock,
+        Err(e) => {
+            eprintln!(
+                "{}",
+                format!("warning: {e}; proceeding without the lock").yellow()
+            );
             None
         }
     }
@@ -493,7 +507,7 @@ pub(crate) fn lock_file(name: &str) -> Option<Flock<File>> {
 /// config (true) and a no-op (false).
 fn update_config(create: bool, f: impl FnOnce(&mut ConfigFile)) -> Result<(), String> {
     let config_path = config_path()?;
-    let _lock = lock_file("config.lock");
+    let _lock = lock_file_strict("config.lock")?;
 
     let mut config_file: ConfigFile = if config_path.exists() {
         let content = fs::read_to_string(&config_path)
@@ -607,6 +621,11 @@ pub fn load_current_database(profile: &str, workspace_id: &str) -> Option<String
 /// one saved with `databases use`.
 pub const DATABASE_ENV: &str = "HOTDATA_DATABASE";
 
+/// Active `HOTDATA_DATABASE` override from the environment, if set and non-empty.
+pub fn env_database() -> Option<String> {
+    env_non_empty(DATABASE_ENV)
+}
+
 /// The current database for `workspace_id`: `HOTDATA_DATABASE` when set (and
 /// non-empty), else the one saved with `databases use`. Every command that
 /// falls back to "the current database" when no `--database` flag is given
@@ -696,8 +715,9 @@ pub mod test_helpers {
             // which host (and session file) a test sees.
             std::env::remove_var("HOTDATA_API_URL");
             std::env::remove_var("HOTDATA_APP_URL");
-            // Pins the workspace ahead of the profile; tests set it explicitly.
+            // Pins the workspace/database ahead of the profile; tests set them explicitly.
             std::env::remove_var("HOTDATA_WORKSPACE");
+            std::env::remove_var("HOTDATA_DATABASE");
         }
         (tmp, guard)
     }
@@ -1154,6 +1174,18 @@ mod tests {
             std::env::set_var("HOTDATA_CONFIG_DIR", tmp.path());
         }
         assert!(lock.is_none());
+    }
+
+    #[test]
+    fn update_config_fails_when_lock_cannot_be_acquired() {
+        let (tmp, _guard) = with_temp_config_dir();
+        // Make config.lock a directory so opening it for write fails.
+        fs::create_dir(tmp.path().join("config.lock")).unwrap();
+        let err = save_current_database("default", "ws-1", "db-1").unwrap_err();
+        assert!(
+            err.contains("could not acquire config.lock"),
+            "unexpected error: {err}"
+        );
     }
 
     #[test]

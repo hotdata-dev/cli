@@ -1879,10 +1879,8 @@ pub fn list(workspace_id: &str, format: &str, limit: Option<u32>, cursor: Option
                 "Create one with: hotdata databases create --catalog <alias>".dark_grey()
             );
         } else {
-            let current = crate::config::load_current_database(
-                &crate::config::active_profile_key(),
-                workspace_id,
-            );
+            let current =
+                crate::config::current_database(&crate::config::active_profile_key(), workspace_id);
             let rows: Vec<Vec<String>> = databases
                 .iter()
                 .map(|d| {
@@ -2875,8 +2873,24 @@ fn render_lineage_tree(
     }
 }
 
+fn reject_if_database_env_locked() {
+    if let Some(db) = crate::config::env_database() {
+        use crate::style::Stylize;
+        eprintln!(
+            "{}",
+            format!(
+                "error: database is locked by HOTDATA_DATABASE environment variable ({db}). \
+                 Unset HOTDATA_DATABASE to change the saved database selection."
+            )
+            .red()
+        );
+        std::process::exit(1);
+    }
+}
+
 pub fn unset(workspace_id: &str) {
     use crate::style::Stylize;
+    reject_if_database_env_locked();
     if let Err(e) =
         crate::config::clear_current_database(&crate::config::active_profile_key(), workspace_id)
     {
@@ -2914,6 +2928,7 @@ fn database_exists_or_unverifiable(result: Result<Database, ApiError>) -> Result
 
 pub fn set(workspace_id: &str, id_or_name: &str) {
     use crate::style::Stylize;
+    reject_if_database_env_locked();
     // `set` only writes local config; the GET is just a friendly existence-check.
     // Not an id → fall back to a catalog alias or name match, like `-d`.
     let api = Api::new(Some(workspace_id));

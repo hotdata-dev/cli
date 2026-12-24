@@ -1,4 +1,4 @@
-# Hotdata CLI workflows
+ # Hotdata CLI workflows
 
 **Notation:** **`context:<STEM>`** (e.g. **`context:DATAMODEL`**) means the database-scoped document stored via the **context API** (current database; `-d`/`--database` to target another)—CLI uses bare stems: `hotdata databases context show DATAMODEL`.
 
@@ -51,7 +51,7 @@ End-to-end checklists. Use the linked sections for command detail and guardrails
 **Skill:** **`hotdata-analytics`** (catalog via **`hotdata`**)
 
 1. [ ] Run base SQL: `RID=$(hotdata query "SELECT …" -o id)` — if it times out, poll `hotdata query status <id>`
-2. [ ] Materialize: `hotdata databases load --database <db-id> --table <name> --result-id "$RID"` (same database the query ran in). For another database or a file: `hotdata databases create --catalog <alias>`, then `hotdata databases use <id>` (create does not switch), then `hotdata databases load --catalog <alias> --table <name> --file ./….parquet`
+2. [ ] Materialize: `hotdata databases load --database <db-id> --table <name> --result-id "$RID"` (same database the query ran in). For another database or a file: `DBID=$(hotdata databases create --catalog <alias> -o id)` (create does not switch), then `hotdata databases load --database "$DBID" --catalog <alias> --table <name> --file ./….parquet` (or use `hotdata databases use "$DBID"` in an interactive session)
 3. [ ] Query with the catalog-qualified name `<alias>.public.<name>`
 4. [ ] Chain: `hotdata query "SELECT … FROM <alias>.public.<name> WHERE …"`
 5. [ ] Record stable chains in **context:DATAMODEL** when they should outlive the session
@@ -79,7 +79,7 @@ End-to-end checklists. Use the linked sections for command detail and guardrails
 
 A `hotdata query` runs inside **one** instant database; its scope sees that database's own catalog plus whatever is **attached** to it only. To read another database's tables — or join your own tables against them in one query — attach that database. (No instant database set → *"a database is required."*; something unattached → *"table not found."*)
 
-1. [ ] Pick/create the instant database that will be the query context (`databases create --catalog <alias>` if needed, then `hotdata databases use <id>` — create does not switch)
+1. [ ] Pick/create the instant database that will be the query context (`databases create --catalog <alias>` if needed — create does not switch; pass `--database "$DBID"` or set `HOTDATA_DATABASE="$DBID"` in scripts/concurrent sessions, or `hotdata databases use <id>` interactively)
 2. [ ] Attach the database(s) you need (live, no copy): `hotdata databases attach <database> [--alias <a>]`
    - Or attach at creation: `hotdata databases create --catalog <alias> --attach <database>[=<alias>]`
 3. [ ] Confirm scope: `hotdata databases <id>` lists what is attached
@@ -112,8 +112,11 @@ Attaching is read-only (loads and SQL writes still target your own database) and
 1. Create the database with a catalog alias:
 
    ```bash
-   hotdata databases create --catalog sales   # prints the new id
-   hotdata databases use <id>                 # create does not switch
+   hotdata databases create --catalog sales   # prints the new id (create does not switch)
+   # Interactive sessions can save it:
+   hotdata databases use <id>
+   # Scripts and concurrent sessions should pin it without mutating shared config:
+   export HOTDATA_DATABASE=<id>               # or pass --database <id> per command
    ```
 
 2. **Before the first load**, declare any table that needs a key, a sort order,
@@ -163,10 +166,10 @@ Before destructive experimentation (bulk replaces, schema rework, testing a load
 
 ```bash
 hotdata databases list                    # note the source database id (dbid...)
-hotdata databases use <source_id>         # source to protect
-hotdata databases fork --expires-at 24h --description "test risky.parquet load"   # deep copy; note the fork id it prints
-hotdata databases use <fork_id>           # fork does not switch — do it explicitly
-hotdata databases load --catalog sales --table orders --file ./risky.parquet  # hits the fork
+hotdata databases fork <source_id> --expires-at 24h --description "test risky.parquet load"   # deep copy; note the fork id it prints
+# In scripts or concurrent sessions, target the fork explicitly without mutating shared config:
+hotdata databases load --database <fork_id> --catalog sales --table orders --file ./risky.parquet
+# Or in an interactive session, switch with `databases use <fork_id>` (fork does not switch)
 ```
 
 **Capture both ids.** After the fork, both databases answer to the same catalog alias (here `sales`), so ids are the only unambiguous way to refer to either one — the source id comes from `databases list` up front, the fork id from the `fork` output. The shared alias means experimental SQL runs unchanged against the fork. Attached catalogs are re-attached to the fork; indexes are not carried over. When done, keep the fork (`databases use <source_id>` to switch back to the source) or delete it (`databases remove <fork_id>`). If the ids get lost, `hotdata databases lineage` recovers the pair: it renders the whole fork family tree, and `databases <id>` shows a fork's `forked_from` record. Only DuckLake-backed databases can be forked — see `fork` in the main skill for details.

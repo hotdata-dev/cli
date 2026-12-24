@@ -215,14 +215,33 @@ hotdata query "SELECT count(*) FROM public.traces"
 Most commands run against your *current* workspace and database, so you don't
 have to name them every time.
 
-- Switch with `hotdata workspaces use` and `hotdata databases use`.
+- Switch with `hotdata workspaces use` and `hotdata databases use`. Both
+  modify shared persistent profile configuration (`~/.hotdata/config.yml`) and
+  are intended primarily for interactive sessions.
 - Target a different one for a single command with `-w <workspace-id>` or
-  `-d <database>`. `-d` accepts a database's name, catalog, or id.
+  `-d <database>` (`--database`). `-d` accepts a database's name, catalog, or id.
 - `workspaces list` and `databases list` mark the current one with `*`.
 
 Your choice is saved on this machine and survives logging out and back in.
 
 ## Scripts, CI, and AI agents
+
+- For scripts, CI, and concurrent CLI sessions, avoid `hotdata databases use`
+  (which mutates shared profile state) and select the database explicitly per
+  command or per session:
+
+  ```bash
+  hotdata query --database "$DBID" \
+    "SELECT * FROM benchmark.public.trips LIMIT 1"
+  ```
+
+  Or pin it for an invocation or shell with `HOTDATA_DATABASE` (which overrides
+  the saved database selection without modifying `config.yml`):
+
+  ```bash
+  HOTDATA_DATABASE="$DBID" \
+    hotdata query "SELECT * FROM benchmark.public.trips LIMIT 1"
+  ```
 
 - Add `-o json` or `-o yaml` to any listing for machine-readable output.
 - Authenticate without a browser using an API key: `--api-key <key>`, or
@@ -374,7 +393,7 @@ Config lives at `~/.hotdata/config.yml`; saved hosts (`manage host`) live in
 | :-- | :-- | :-- |
 | `HOTDATA_API_KEY` | API key (overrides config file; also read from `.env`) | |
 | `HOTDATA_WORKSPACE` | Lock every command to one workspace (`workspaces use` refuses while set) | |
-| `HOTDATA_DATABASE` | Database to use when `-d/--database` is not given; overrides the saved current database | |
+| `HOTDATA_DATABASE` | Database to use when `-d/--database` is not given; overrides the saved current database for the invocation/environment (`databases use`/`unset` refuse while set) | |
 | `HOTDATA_NO_UPDATE_CHECK` | Skip the interactive new-release check | |
 | `HOTDATA_NO_BILLING_NOTICE` | Hide the warning shown while the organization's payment is past due | |
 | `HOTDATA_CONFIG_DIR` | Where config and credentials live | `~/.hotdata` |
