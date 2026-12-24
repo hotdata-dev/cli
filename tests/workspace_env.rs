@@ -285,4 +285,71 @@ mod database_env {
         assert!(!stderr.contains("no database"), "stderr: {stderr}");
         db.assert();
     }
+
+    #[test]
+    fn databases_use_fails_when_locked_by_env() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = Server::new();
+
+        let out = hotdata(dir.path(), &server)
+            .env("HOTDATA_DATABASE", "db_locked")
+            .args(["databases", "use", "db_other"])
+            .output()
+            .unwrap();
+
+        assert!(!out.status.success());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("locked by HOTDATA_DATABASE"),
+            "stderr: {stderr}"
+        );
+        assert!(
+            stderr.contains("Unset HOTDATA_DATABASE"),
+            "stderr: {stderr}"
+        );
+        assert!(
+            !dir.path().join("config.yml").exists(),
+            "locked `databases use` must not write config.yml"
+        );
+    }
+
+    #[test]
+    fn databases_unset_fails_when_locked_by_env() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = Server::new();
+        use_database(dir.path(), &mut server, "db_saved");
+        let before = std::fs::read_to_string(dir.path().join("config.yml")).unwrap();
+
+        let out = hotdata(dir.path(), &server)
+            .env("HOTDATA_DATABASE", "db_locked")
+            .args(["databases", "unset"])
+            .output()
+            .unwrap();
+
+        assert!(!out.status.success());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("locked by HOTDATA_DATABASE"),
+            "stderr: {stderr}"
+        );
+        let after = std::fs::read_to_string(dir.path().join("config.yml")).unwrap();
+        assert_eq!(
+            before, after,
+            "locked `databases unset` must not modify config.yml"
+        );
+    }
+
+    #[test]
+    fn databases_use_allows_whitespace_only_env() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = Server::new();
+        let _db = database(&mut server, "db_new").expect(1).create();
+
+        let out = hotdata(dir.path(), &server)
+            .env("HOTDATA_DATABASE", "   ")
+            .args(["databases", "use", "db_new"])
+            .output()
+            .unwrap();
+        assert_ok(&out);
+    }
 }

@@ -134,22 +134,33 @@ extern "C" fn print_billing_notice() {
     commands::billing_notice::print_pending();
 }
 
-extern "C" fn print_database_footer() {
-    use crate::style::Stylize;
-    use std::io::IsTerminal;
+fn format_database_footer(
+    is_terminal: bool,
+    workspace_id: Option<&str>,
+    profile: &str,
+) -> Option<String> {
     // Human convenience only — stay quiet for piped/redirected/scripted
     // callers (who may capture stderr alongside machine output) so the footer
     // never mixes into their stream.
-    if !std::io::stdout().is_terminal() {
-        return;
+    if !is_terminal {
+        return None;
     }
-    if let Some(ws_id) = ACTIVE_WORKSPACE_ID.get()
-        && let Some(id) = config::load_current_database(&crate::config::active_profile_key(), ws_id)
-    {
-        eprintln!(
-            "{}",
-            format!("current database: {id}  use 'hotdata databases use' to change").dark_grey(),
-        );
+    let ws_id = workspace_id?;
+    let id = config::current_database(profile, ws_id)?;
+    Some(format!(
+        "current database: {id}  use 'hotdata databases use' to change"
+    ))
+}
+
+extern "C" fn print_database_footer() {
+    use crate::style::Stylize;
+    use std::io::IsTerminal;
+    if let Some(msg) = format_database_footer(
+        std::io::stdout().is_terminal(),
+        ACTIVE_WORKSPACE_ID.get().map(String::as_str),
+        &crate::config::active_profile_key(),
+    ) {
+        eprintln!("{}", msg.dark_grey());
     }
 }
 
@@ -793,4 +804,52 @@ pub fn get_styles() -> clap::builder::Styles {
         .usage(AnsiColor::Green.on_default())
         .literal(AnsiColor::Green.on_default())
         .placeholder(AnsiColor::Green.on_default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::test_helpers::with_temp_config_dir;
+
+    #[test]
+    fn footer_uses_env_override_when_present() {
+        let (_tmp, _guard) = with_temp_config_dir();
+        config::save_current_database("default", "ws-1", "db-saved").unwrap();
+        // SAFETY: serialized via with_temp_config_dir's ENV_LOCK guard.
+        unsafe {
+            std::env::set_var(config::DATABASE_ENV, "db-env");
+        }
+        let footer = format_database_footer(true, Some("ws-1"), "default");
+        unsafe {
+            std::env::remove_var(config::DATABASE_ENV);
+        }
+        assert_eq!(
+            footer.as_deref(),
+            Some("current database: db-env  use 'hotdata databases use' to change")
+        );
+    }
+
+    #[test]
+    fn footer_uses_saved_database_when_env_absent() {
+        let (_tmp, _guard) = with_temp_config_dir();
+        config::save_current_database("default", "ws-1", "db-saved").unwrap();
+        let footer = format_database_footer(true, Some("ws-1"), "default");
+        assert_eq!(
+            footer.as_deref(),
+            Some("current database: db-saved  use 'hotdata databases use' to change")
+        );
+    }
+
+    #[test]
+    fn footer_is_none_when_no_database_configured() {
+        let (_tmp, _guard) = with_temp_config_dir();
+        assert_eq!(format_database_footer(true, Some("ws-1"), "default"), None);
+    }
+
+    #[test]
+    fn footer_suppressed_for_non_terminal_stdout() {
+        let (_tmp, _guard) = with_temp_config_dir();
+        config::save_current_database("default", "ws-1", "db-saved").unwrap();
+        assert_eq!(format_database_footer(false, Some("ws-1"), "default"), None);
+    }
 }
