@@ -278,7 +278,7 @@ pub fn read_config() -> Result<ConfigFile, String> {
     let mut config: ConfigFile = if path.exists() {
         let content =
             fs::read_to_string(&path).map_err(|e| format!("error reading config file: {e}"))?;
-        serde_yaml::from_str(&content).map_err(|e| format!("error parsing config file: {e}"))?
+        yaml_serde::from_str(&content).map_err(|e| format!("error parsing config file: {e}"))?
     } else {
         ConfigFile::default()
     };
@@ -299,7 +299,7 @@ fn read_hosts_file() -> Result<HostsFile, String> {
     }
     let content =
         fs::read_to_string(&path).map_err(|e| format!("error reading hosts file: {e}"))?;
-    serde_yaml::from_str(&content).map_err(|e| format!("error parsing hosts file: {e}"))
+    yaml_serde::from_str(&content).map_err(|e| format!("error parsing hosts file: {e}"))
 }
 
 /// Locked read-modify-write on hosts.yml, under the same lock as config.yml.
@@ -308,7 +308,7 @@ fn update_hosts(f: impl FnOnce(&mut HostsFile)) -> Result<(), String> {
     let mut hosts = read_hosts_file()?;
     f(&mut hosts);
     let content =
-        serde_yaml::to_string(&hosts).map_err(|e| format!("error serializing hosts: {e}"))?;
+        yaml_serde::to_string(&hosts).map_err(|e| format!("error serializing hosts: {e}"))?;
     // 0644 like config.yml: hosts.yml holds URLs, never credentials.
     crate::util::atomic_write(&hosts_path()?, content.as_bytes(), 0o644)
         .map_err(|e| format!("error writing hosts file: {e}"))
@@ -498,7 +498,7 @@ fn update_config(create: bool, f: impl FnOnce(&mut ConfigFile)) -> Result<(), St
     let mut config_file: ConfigFile = if config_path.exists() {
         let content = fs::read_to_string(&config_path)
             .map_err(|e| format!("error reading config file: {e}"))?;
-        serde_yaml::from_str(&content).map_err(|e| format!("error parsing config file: {e}"))?
+        yaml_serde::from_str(&content).map_err(|e| format!("error parsing config file: {e}"))?
     } else if create {
         ConfigFile::default()
     } else {
@@ -507,7 +507,7 @@ fn update_config(create: bool, f: impl FnOnce(&mut ConfigFile)) -> Result<(), St
 
     f(&mut config_file);
 
-    let content = serde_yaml::to_string(&config_file)
+    let content = yaml_serde::to_string(&config_file)
         .map_err(|e| format!("error serializing config: {e}"))?;
     write_config(&config_path, &content)
 }
@@ -594,7 +594,7 @@ pub fn load_current_database(profile: &str, workspace_id: &str) -> Option<String
         return None;
     }
     let content = fs::read_to_string(&config_path).ok()?;
-    let config_file: ConfigFile = serde_yaml::from_str(&content).ok()?;
+    let config_file: ConfigFile = yaml_serde::from_str(&content).ok()?;
     config_file
         .profiles
         .get(profile)?
@@ -1076,7 +1076,7 @@ mod tests {
         // nothing about hosts may live there.
         #[derive(Deserialize, Serialize)]
         struct OldConfigFile {
-            profiles: HashMap<String, serde_yaml::Value>,
+            profiles: HashMap<String, yaml_serde::Value>,
         }
         let (_tmp, _guard) = with_temp_config_dir();
         add_local_host(None);
@@ -1084,8 +1084,8 @@ mod tests {
         save_workspaces(&active_profile_key(), vec![ws("ws-local", "Local")]).unwrap();
 
         let path = config_path().unwrap();
-        let old: OldConfigFile = serde_yaml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-        fs::write(&path, serde_yaml::to_string(&old).unwrap()).unwrap();
+        let old: OldConfigFile = yaml_serde::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        fs::write(&path, yaml_serde::to_string(&old).unwrap()).unwrap();
 
         let active = active_host();
         assert_eq!(active.host.name, "localhost:8000", "default host lost");

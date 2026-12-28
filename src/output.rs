@@ -16,7 +16,7 @@ pub fn render<T: serde::Serialize>(output: &str, value: &T, human: impl FnOnce()
 
 /// The one place `-o yaml` text is produced (newline-terminated).
 pub fn to_yaml<T: serde::Serialize>(value: &T) -> String {
-    serde_yaml::to_string(value).unwrap()
+    yaml_serde::to_string(value).unwrap()
 }
 
 /// Fatal command-layer error: the message the user can act on, then exit 1.
@@ -105,7 +105,7 @@ mod tests {
         ] {
             let got = to_yaml(&value);
             assert_eq!(got, want, "for {value}");
-            let back: Value = serde_yaml::from_str(&got).unwrap();
+            let back: Value = yaml_serde::from_str(&got).unwrap();
             assert_eq!(back, value, "did not round-trip: {got}");
         }
 

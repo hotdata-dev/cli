@@ -1667,7 +1667,7 @@ mod tests {
     /// `serde_json`'s `arbitrary_precision` is the other way to keep the
     /// digits and must not be used: the feature is crate-wide, and with it on
     /// a `Number` serializes as the private struct
-    /// `$serde_json::private::Number`, which serde_yaml renders as a nested
+    /// `$serde_json::private::Number`, which yaml_serde renders as a nested
     /// mapping — corrupting `-o yaml` for commands that have nothing to do
     /// with rendering results. `yaml_renders_a_json_number_as_a_number` pins
     /// that.
@@ -1779,7 +1779,7 @@ mod tests {
     /// `-o yaml` must render a JSON number as a number.
     ///
     /// This exists to fail loudly if `serde_json`'s `arbitrary_precision` is
-    /// ever enabled: the feature is crate-wide, and serde_yaml does not know
+    /// ever enabled: the feature is crate-wide, and yaml_serde does not know
     /// about the private struct a `Number` then serializes as, so every yaml
     /// output carrying a `Value` number becomes a nested mapping. Nothing else
     /// in the suite covers yaml, so without this the breakage would ship.
