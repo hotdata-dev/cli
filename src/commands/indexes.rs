@@ -707,7 +707,7 @@ pub(crate) fn render_create_response(
             "{}\n",
             serde_json::to_string_pretty(&value).unwrap()
         )),
-        "yaml" => Some(serde_yaml::to_string(&value).unwrap()),
+        "yaml" => Some(crate::output::to_yaml(&value)),
         _ => None,
     }
 }

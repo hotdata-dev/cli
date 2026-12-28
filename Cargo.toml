@@ -36,7 +36,7 @@ serde = { version = "1", features = ["derive"] }
 # digits (see `a_wide_decimal_is_rounded_a_known_limitation`), but the feature
 # is crate-wide: with it on, `serde_json::Number` serializes as the private
 # struct `$serde_json::private::Number`, which serde_json's own serializer
-# intercepts and serde_yaml does not — so every `-o yaml` output carrying a
+# intercepts and yaml_serde does not — so every `-o yaml` output carrying a
 # `Value` number turns into a nested mapping. That breaks commands unrelated to
 # this one, which costs more than the rounding it buys.
 #
@@ -62,7 +62,8 @@ arrow = { version = "59", default-features = false, features = [
   # storage disagreed on shape. One encoder, one answer.
   "json",
 ] }
-serde_yaml = "0.9"
+# The YAML organization's maintained fork of `serde_yaml`, same API and output text.
+yaml_serde = "0.10"
 base64 = "0.22"
 crossterm = "0.28"
 dotenvy = "0.15"
