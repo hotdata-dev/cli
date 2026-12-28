@@ -1786,7 +1786,7 @@ mod tests {
     #[test]
     fn yaml_renders_a_json_number_as_a_number() {
         let v: Value = serde_json::json!({"dimensions": 1536});
-        let yaml = serde_yaml::to_string(&v).expect("yaml");
+        let yaml = crate::output::to_yaml(&v);
         assert_eq!(yaml.trim(), "dimensions: 1536", "yaml corrupted: {yaml}");
         assert!(
             !yaml.contains("private::Number"),
