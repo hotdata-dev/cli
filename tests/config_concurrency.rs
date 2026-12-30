@@ -43,6 +43,10 @@ fn base_cmd(config_dir: &Path, server: &Server) -> Command {
         .env("HOTDATA_API_URL", server.url())
         .env("HOTDATA_API_KEY", "hd_test_key")
         .env("HOTDATA_NO_UPDATE_CHECK", "1")
+        // Keep children off the real home dir (skill auto-update) and any
+        // ambient `.env` in the working directory.
+        .env("HOME", config_dir)
+        .current_dir(config_dir)
         .env_remove("HOTDATA_WORKSPACE")
         .env_remove("HOTDATA_DATABASE")
         .arg("--no-input")
@@ -51,11 +55,11 @@ fn base_cmd(config_dir: &Path, server: &Server) -> Command {
     cmd
 }
 
-fn parse_single_profile(config_dir: &Path) -> serde_yaml::Mapping {
+fn parse_single_profile(config_dir: &Path) -> yaml_serde::Mapping {
     let path = config_dir.join("config.yml");
     let raw = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
-    let doc: serde_yaml::Value = serde_yaml::from_str(&raw)
+    let doc: yaml_serde::Value = yaml_serde::from_str(&raw)
         .unwrap_or_else(|e| panic!("invalid YAML in config.yml ({e}):\n{raw}"));
     let profiles = doc
         .get("profiles")
@@ -81,7 +85,7 @@ fn concurrent_processes_databases_use_preserve_all_selections() {
     let dir = tempfile::tempdir().expect("create temp config dir");
     let mut server = Server::new();
 
-    let _mocks: Vec<_> = (0..WORKERS)
+    let mocks: Vec<_> = (0..WORKERS)
         .map(|i| {
             let id = format!("db-{i}");
             server
@@ -116,6 +120,8 @@ fn concurrent_processes_databases_use_preserve_all_selections() {
         );
     }
 
+    mocks.iter().for_each(|m| m.assert());
+
     let profile = parse_single_profile(dir.path());
     let current_dbs = profile
         .get("current_databases")
@@ -126,7 +132,7 @@ fn concurrent_processes_databases_use_preserve_all_selections() {
         let ws = format!("ws-{i}");
         let expected = format!("db-{i}");
         let actual = current_dbs
-            .get(serde_yaml::Value::String(ws.clone()))
+            .get(yaml_serde::Value::String(ws.clone()))
             .and_then(|v| v.as_str());
         assert_eq!(
             actual,
@@ -143,7 +149,7 @@ fn concurrent_processes_overlapping_workspace_and_database_updates() {
     let dir = tempfile::tempdir().expect("create temp config dir");
     let mut server = Server::new();
 
-    let _db_mocks: Vec<_> = (0..DB_WORKERS)
+    let db_mocks: Vec<_> = (0..DB_WORKERS)
         .map(|i| {
             let id = format!("db-{i}");
             server
@@ -158,7 +164,7 @@ fn concurrent_processes_overlapping_workspace_and_database_updates() {
         })
         .collect();
 
-    let _ws_mock = server
+    let ws_mock = server
         .mock("GET", "/v1/workspaces")
         .with_status(200)
         .with_header("content-type", "application/json")
@@ -195,6 +201,9 @@ fn concurrent_processes_overlapping_workspace_and_database_updates() {
         );
     }
 
+    db_mocks.iter().for_each(|m| m.assert());
+    ws_mock.assert();
+
     let profile = parse_single_profile(dir.path());
     let current_ws = profile
         .get("current_workspace")
@@ -211,7 +220,7 @@ fn concurrent_processes_overlapping_workspace_and_database_updates() {
         let ws = format!("ws-{i}");
         let expected = format!("db-{i}");
         let actual = current_dbs
-            .get(serde_yaml::Value::String(ws.clone()))
+            .get(yaml_serde::Value::String(ws.clone()))
             .and_then(|v| v.as_str());
         assert_eq!(
             actual,

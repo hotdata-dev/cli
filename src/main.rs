@@ -147,9 +147,13 @@ fn format_database_footer(
     }
     let ws_id = workspace_id?;
     let id = config::current_database(profile, ws_id)?;
-    Some(format!(
-        "current database: {id}  use 'hotdata databases use' to change"
-    ))
+    // `databases use` refuses while the env override is set, so don't suggest it.
+    let hint = if config::env_database().is_some() {
+        "set by HOTDATA_DATABASE"
+    } else {
+        "use 'hotdata databases use' to change"
+    };
+    Some(format!("current database: {id}  {hint}"))
 }
 
 extern "C" fn print_database_footer() {
@@ -825,7 +829,7 @@ mod tests {
         }
         assert_eq!(
             footer.as_deref(),
-            Some("current database: db-env  use 'hotdata databases use' to change")
+            Some("current database: db-env  set by HOTDATA_DATABASE")
         );
     }
 

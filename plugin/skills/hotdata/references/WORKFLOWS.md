@@ -1,4 +1,4 @@
- # Hotdata CLI workflows
+# Hotdata CLI workflows
 
 **Notation:** **`context:<STEM>`** (e.g. **`context:DATAMODEL`**) means the database-scoped document stored via the **context API** (current database; `-d`/`--database` to target another)—CLI uses bare stems: `hotdata databases context show DATAMODEL`.
 
@@ -51,7 +51,7 @@ End-to-end checklists. Use the linked sections for command detail and guardrails
 **Skill:** **`hotdata-analytics`** (catalog via **`hotdata`**)
 
 1. [ ] Run base SQL: `RID=$(hotdata query "SELECT …" -o id)` — if it times out, poll `hotdata query status <id>`
-2. [ ] Materialize: `hotdata databases load --database <db-id> --table <name> --result-id "$RID"` (same database the query ran in). For another database or a file: `DBID=$(hotdata databases create --catalog <alias> -o id)` (create does not switch), then `hotdata databases load --database "$DBID" --catalog <alias> --table <name> --file ./….parquet` (or use `hotdata databases use "$DBID"` in an interactive session)
+2. [ ] Materialize: `hotdata databases load --database <db-id> --table <name> --result-id "$RID"` (same database the query ran in). For another database or a file: `DBID=$(hotdata databases create --catalog <alias> -o json | jq -r .id)` (create does not switch), then `hotdata databases load --database "$DBID" --table <name> --file ./….parquet` (or use `hotdata databases use "$DBID"` in an interactive session)
 3. [ ] Query with the catalog-qualified name `<alias>.public.<name>`
 4. [ ] Chain: `hotdata query "SELECT … FROM <alias>.public.<name> WHERE …"`
 5. [ ] Record stable chains in **context:DATAMODEL** when they should outlive the session
@@ -168,7 +168,7 @@ Before destructive experimentation (bulk replaces, schema rework, testing a load
 hotdata databases list                    # note the source database id (dbid...)
 hotdata databases fork <source_id> --expires-at 24h --description "test risky.parquet load"   # deep copy; note the fork id it prints
 # In scripts or concurrent sessions, target the fork explicitly without mutating shared config:
-hotdata databases load --database <fork_id> --catalog sales --table orders --file ./risky.parquet
+hotdata databases load --database <fork_id> --table orders --file ./risky.parquet
 # Or in an interactive session, switch with `databases use <fork_id>` (fork does not switch)
 ```
 

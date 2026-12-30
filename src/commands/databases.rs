@@ -2880,7 +2880,7 @@ fn reject_if_database_env_locked() {
             "{}",
             format!(
                 "error: database is locked by HOTDATA_DATABASE environment variable ({db}). \
-                 Unset HOTDATA_DATABASE to change the saved database selection."
+                 Unset HOTDATA_DATABASE (in your shell or a .env file) to change the saved database selection."
             )
             .red()
         );

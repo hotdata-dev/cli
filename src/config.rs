@@ -304,7 +304,7 @@ fn read_hosts_file() -> Result<HostsFile, String> {
 
 /// Locked read-modify-write on hosts.yml, under the same lock as config.yml.
 fn update_hosts(f: impl FnOnce(&mut HostsFile)) -> Result<(), String> {
-    let _lock = lock_file_strict("config.lock")?;
+    let _lock = lock_file_strict("config.lock", true)?;
     let mut hosts = read_hosts_file()?;
     f(&mut hosts);
     let content =
@@ -440,8 +440,9 @@ fn write_config(config_path: &std::path::Path, content: &str) -> Result<(), Stri
 /// Fails with an actionable error if the lock file cannot be opened or `flock`
 /// fails unexpectedly, so callers do not proceed unlocked and lose updates.
 /// When the filesystem does not support advisory locking (`ENOTSUP` / `ENOLCK`),
-/// emits a warning and returns `Ok(None)` to preserve compatibility.
-fn lock_file_strict(name: &str) -> Result<Option<Flock<File>>, String> {
+/// returns `Ok(None)` to preserve compatibility, with a warning when
+/// `warn_unsupported` is set.
+fn lock_file_strict(name: &str, warn_unsupported: bool) -> Result<Option<Flock<File>>, String> {
     let dir = config_dir().map_err(|e| format!("could not acquire {name} (config dir: {e})"))?;
     fs::create_dir_all(&dir).map_err(|e| {
         format!(
@@ -465,6 +466,7 @@ fn lock_file_strict(name: &str) -> Result<Option<Flock<File>>, String> {
         Ok(lock) => Ok(Some(lock)),
         // No flock support on this filesystem — degrade with an explicit warning
         // so callers know concurrent writes are not serialized.
+        Err((_, Errno::ENOTSUP | Errno::ENOLCK)) if !warn_unsupported => Ok(None),
         Err((_, e @ (Errno::ENOTSUP | Errno::ENOLCK))) => {
             eprintln!(
                 "{}",
@@ -486,9 +488,10 @@ fn lock_file_strict(name: &str) -> Result<Option<Flock<File>>, String> {
 
 /// Best-effort wrapper around [`lock_file_strict`] for callers (such as
 /// `session.lock` refresh) that prefer warning and proceeding unlocked over
-/// failing the command.
+/// failing the command. Stays silent where flock simply isn't supported
+/// (some network mounts), so token refresh doesn't warn on every command.
 pub(crate) fn lock_file(name: &str) -> Option<Flock<File>> {
-    match lock_file_strict(name) {
+    match lock_file_strict(name, false) {
         Ok(lock) => lock,
         Err(e) => {
             eprintln!(
@@ -507,7 +510,7 @@ pub(crate) fn lock_file(name: &str) -> Option<Flock<File>> {
 /// config (true) and a no-op (false).
 fn update_config(create: bool, f: impl FnOnce(&mut ConfigFile)) -> Result<(), String> {
     let config_path = config_path()?;
-    let _lock = lock_file_strict("config.lock")?;
+    let _lock = lock_file_strict("config.lock", true)?;
 
     let mut config_file: ConfigFile = if config_path.exists() {
         let content = fs::read_to_string(&config_path)
