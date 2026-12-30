@@ -278,7 +278,7 @@ pub fn read_config() -> Result<ConfigFile, String> {
     let mut config: ConfigFile = if path.exists() {
         let content =
             fs::read_to_string(&path).map_err(|e| format!("error reading config file: {e}"))?;
-        serde_yaml::from_str(&content).map_err(|e| format!("error parsing config file: {e}"))?
+        yaml_serde::from_str(&content).map_err(|e| format!("error parsing config file: {e}"))?
     } else {
         ConfigFile::default()
     };
@@ -299,7 +299,7 @@ fn read_hosts_file() -> Result<HostsFile, String> {
     }
     let content =
         fs::read_to_string(&path).map_err(|e| format!("error reading hosts file: {e}"))?;
-    serde_yaml::from_str(&content).map_err(|e| format!("error parsing hosts file: {e}"))
+    yaml_serde::from_str(&content).map_err(|e| format!("error parsing hosts file: {e}"))
 }
 
 /// Locked read-modify-write on hosts.yml, under the same lock as config.yml.
@@ -308,7 +308,7 @@ fn update_hosts(f: impl FnOnce(&mut HostsFile)) -> Result<(), String> {
     let mut hosts = read_hosts_file()?;
     f(&mut hosts);
     let content =
-        serde_yaml::to_string(&hosts).map_err(|e| format!("error serializing hosts: {e}"))?;
+        yaml_serde::to_string(&hosts).map_err(|e| format!("error serializing hosts: {e}"))?;
     // 0644 like config.yml: hosts.yml holds URLs, never credentials.
     crate::util::atomic_write(&hosts_path()?, content.as_bytes(), 0o644)
         .map_err(|e| format!("error writing hosts file: {e}"))
@@ -512,7 +512,7 @@ fn update_config(create: bool, f: impl FnOnce(&mut ConfigFile)) -> Result<(), St
     let mut config_file: ConfigFile = if config_path.exists() {
         let content = fs::read_to_string(&config_path)
             .map_err(|e| format!("error reading config file: {e}"))?;
-        serde_yaml::from_str(&content).map_err(|e| format!("error parsing config file: {e}"))?
+        yaml_serde::from_str(&content).map_err(|e| format!("error parsing config file: {e}"))?
     } else if create {
         ConfigFile::default()
     } else {
@@ -521,7 +521,7 @@ fn update_config(create: bool, f: impl FnOnce(&mut ConfigFile)) -> Result<(), St
 
     f(&mut config_file);
 
-    let content = serde_yaml::to_string(&config_file)
+    let content = yaml_serde::to_string(&config_file)
         .map_err(|e| format!("error serializing config: {e}"))?;
     write_config(&config_path, &content)
 }
@@ -608,7 +608,7 @@ pub fn load_current_database(profile: &str, workspace_id: &str) -> Option<String
         return None;
     }
     let content = fs::read_to_string(&config_path).ok()?;
-    let config_file: ConfigFile = serde_yaml::from_str(&content).ok()?;
+    let config_file: ConfigFile = yaml_serde::from_str(&content).ok()?;
     config_file
         .profiles
         .get(profile)?
@@ -1096,7 +1096,7 @@ mod tests {
         // nothing about hosts may live there.
         #[derive(Deserialize, Serialize)]
         struct OldConfigFile {
-            profiles: HashMap<String, serde_yaml::Value>,
+            profiles: HashMap<String, yaml_serde::Value>,
         }
         let (_tmp, _guard) = with_temp_config_dir();
         add_local_host(None);
@@ -1104,8 +1104,8 @@ mod tests {
         save_workspaces(&active_profile_key(), vec![ws("ws-local", "Local")]).unwrap();
 
         let path = config_path().unwrap();
-        let old: OldConfigFile = serde_yaml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-        fs::write(&path, serde_yaml::to_string(&old).unwrap()).unwrap();
+        let old: OldConfigFile = yaml_serde::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        fs::write(&path, yaml_serde::to_string(&old).unwrap()).unwrap();
 
         let active = active_host();
         assert_eq!(active.host.name, "localhost:8000", "default host lost");
@@ -1266,5 +1266,117 @@ mod tests {
             !yaml.contains("api_key"),
             "api_key must not appear in YAML, got:\n{yaml}"
         );
+    }
+
+    /// config.yml exactly as releases built on `serde_yaml` wrote it: names and
+    /// ids that look like other types, need quoting, or span lines.
+    const RELEASED_CONFIG: &str = concat!(
+        "profiles:\n",
+        "  default:\n",
+        "    workspaces:\n",
+        "    - public_id: '123'\n      name: 'true'\n",
+        "    - public_id: '0123'\n      name: 'null'\n",
+        "    - public_id: 1_000\n      name: no\n",
+        "    - public_id: ws-1\n      name: 'Team: \"A\" #1'\n",
+        "    - public_id: ws-2\n      name: it's\n",
+        "    - public_id: ws-3\n      name: ''\n",
+        "    - public_id: ws-4\n      name: |-\n        two\n        lines\n",
+        "    - public_id: ws-5\n      name: \"tab\\there\"\n",
+        "    - public_id: ws-6\n      name: caf\u{e9} \u{1f980}\n",
+        "    current_workspace:\n      public_id: '1.5'\n      name: '~'\n",
+        "    current_databases:\n      '123': '456'\n",
+    );
+
+    #[test]
+    fn a_config_written_by_an_earlier_release_loads_and_is_rewritten_unchanged() {
+        let (_tmp, _guard) = with_temp_config_dir();
+        let path = config_path().unwrap();
+        fs::write(&path, RELEASED_CONFIG).unwrap();
+
+        let profile = load().unwrap();
+        let names: Vec<_> = profile
+            .workspaces
+            .iter()
+            .map(|w| (w.public_id.as_str(), w.name.as_str()))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("123", "true"),
+                ("0123", "null"),
+                ("1_000", "no"),
+                ("ws-1", "Team: \"A\" #1"),
+                ("ws-2", "it's"),
+                ("ws-3", ""),
+                ("ws-4", "two\nlines"),
+                ("ws-5", "tab\there"),
+                ("ws-6", "caf\u{e9} \u{1f980}"),
+            ]
+        );
+        assert_eq!(profile.current_workspace, Some(ws("1.5", "~")));
+        assert_eq!(
+            load_current_database("default", "123").as_deref(),
+            Some("456")
+        );
+
+        // An older CLI sharing this directory reads what this one writes, so
+        // the bytes must not change either.
+        save_current_database("default", "123", "456").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), RELEASED_CONFIG);
+    }
+
+    #[test]
+    fn a_hosts_file_written_by_an_earlier_release_loads_and_is_rewritten_unchanged() {
+        let released = concat!(
+            "current_host: '123'\n",
+            "hosts:\n",
+            "  '123':\n    api_url: http://127.0.0.1:8000/v1\n",
+            "  localhost:8000:\n    api_url: http://localhost:8000/v1\n    app_url: http://localhost:3000\n",
+            "  no:\n    api_url: https://api.example.com/v1?a=b&c=#d\n",
+        );
+        let (_tmp, _guard) = with_temp_config_dir();
+        fs::write(hosts_path().unwrap(), released).unwrap();
+
+        let config = read_config().unwrap();
+        assert_eq!(config.current_host.as_deref(), Some("123"));
+        assert_eq!(
+            config.hosts.keys().collect::<Vec<_>>(),
+            ["123", "localhost:8000", "no"]
+        );
+        assert_eq!(
+            config.hosts["localhost:8000"].app_url.as_deref(),
+            Some("http://localhost:3000")
+        );
+        assert_eq!(config.hosts["123"].app_url, None);
+
+        update_hosts(|_| {}).unwrap();
+        assert_eq!(fs::read_to_string(hosts_path().unwrap()).unwrap(), released);
+    }
+
+    /// Hand edits the parser has always accepted, and one it has always refused.
+    #[test]
+    fn hand_edited_config_files_load() {
+        let (_tmp, _guard) = with_temp_config_dir();
+        let path = config_path().unwrap();
+        for text in [
+            "# mine\n---\nprofiles: {default: {current_databases: {ws: db}}}\n",
+            "\u{feff}profiles:\r\n  default:\r\n    current_databases:\r\n      ws: db\r\n",
+            "profiles:\n  default:\n    unknown: [1, 2]\n    current_workspace: ~\n    current_databases:\n      ws: db # note\n",
+            "profiles:\n  default:\n    current_databases:\n      ws: old\n      ws: db\n",
+        ] {
+            fs::write(&path, text).unwrap();
+            assert_eq!(
+                load_current_database("default", "ws").as_deref(),
+                Some("db"),
+                "for {text:?}"
+            );
+        }
+        for empty in ["", "# only a comment\n", "profiles: {}\n"] {
+            fs::write(&path, empty).unwrap();
+            assert!(read_config().unwrap().profiles.is_empty(), "for {empty:?}");
+        }
+        fs::write(&path, "profiles: [unclosed\n").unwrap();
+        let err = read_config().unwrap_err();
+        assert!(err.starts_with("error parsing config file:"), "{err}");
     }
 }

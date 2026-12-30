@@ -873,7 +873,7 @@ fn set_table_window(
 fn print_value(value: &Value, output: &str) {
     match output {
         "json" => println!("{}", serde_json::to_string_pretty(value).unwrap()),
-        _ => print!("{}", serde_yaml::to_string(value).unwrap()),
+        _ => print!("{}", crate::output::to_yaml(value)),
     }
 }
 

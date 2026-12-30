@@ -4536,7 +4536,7 @@ mod tests {
     fn database_count_serialization_shapes() {
         let c = DatabaseCount { count: 7 };
         assert_eq!(serde_json::to_string(&c).unwrap(), r#"{"count":7}"#);
-        assert_eq!(serde_yaml::to_string(&c).unwrap(), "count: 7\n");
+        assert_eq!(crate::output::to_yaml(&c), "count: 7\n");
     }
 
     #[test]
