@@ -47,6 +47,7 @@ fn base_cmd(config_dir: &Path, server: &Server) -> Command {
         // ambient `.env` in the working directory.
         .env("HOME", config_dir)
         .current_dir(config_dir)
+        .env_remove("HOTDATA_APP_URL")
         .env_remove("HOTDATA_WORKSPACE")
         .env_remove("HOTDATA_DATABASE")
         .arg("--no-input")

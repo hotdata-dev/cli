@@ -1881,10 +1881,11 @@ pub fn list(workspace_id: &str, format: &str, limit: Option<u32>, cursor: Option
         } else {
             let current =
                 crate::config::current_database(&crate::config::active_profile_key(), workspace_id);
+            let current_id = current_database_id(&databases, current.as_deref());
             let rows: Vec<Vec<String>> = databases
                 .iter()
                 .map(|d| {
-                    let marker = if current.as_deref() == Some(d.id.as_str()) {
+                    let marker = if current_id == Some(d.id.as_str()) {
                         "*"
                     } else {
                         ""
@@ -2873,6 +2874,26 @@ fn render_lineage_tree(
     }
 }
 
+/// The id of the listed database that `current` names. A saved selection is
+/// always an id, but `HOTDATA_DATABASE` may hold a catalog or name; that marks
+/// a row only when exactly one listed database answers to it.
+fn current_database_id<'a>(
+    databases: &'a [DatabaseSummary],
+    current: Option<&'a str>,
+) -> Option<&'a str> {
+    let current = current?;
+    if is_database_id(current) {
+        return Some(current);
+    }
+    let mut matches = databases.iter().filter(|d| {
+        d.default_catalog.as_deref() == Some(current) || d.name.as_deref() == Some(current)
+    });
+    match (matches.next(), matches.next()) {
+        (Some(d), None) => Some(d.id.as_str()),
+        _ => None,
+    }
+}
+
 fn reject_if_database_env_locked() {
     if let Some(db) = crate::config::env_database() {
         use crate::style::Stylize;
@@ -3290,6 +3311,28 @@ pub fn tables_delete(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn current_database_id_matches_id_or_a_unique_catalog_or_name() {
+        let db = |id: &str, name: &str, catalog: &str| DatabaseSummary {
+            id: id.into(),
+            name: Some(name.into()),
+            default_catalog: Some(catalog.into()),
+            created_at: None,
+        };
+        let dbs = vec![
+            db("dbid1", "Sales", "sales"),
+            db("dbid2", "Sales fork", "sales"),
+            db("dbid3", "Ops", "ops"),
+        ];
+        assert_eq!(current_database_id(&dbs, None), None);
+        assert_eq!(current_database_id(&dbs, Some("dbid2")), Some("dbid2"));
+        assert_eq!(current_database_id(&dbs, Some("ops")), Some("dbid3"));
+        assert_eq!(current_database_id(&dbs, Some("Sales fork")), Some("dbid2"));
+        // Ambiguous catalog (a fork shares its source's alias) marks nothing.
+        assert_eq!(current_database_id(&dbs, Some("sales")), None);
+        assert_eq!(current_database_id(&dbs, Some("missing")), None);
+    }
 
     #[test]
     fn split_table_ref_reads_each_qualification() {

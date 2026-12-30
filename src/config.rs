@@ -464,8 +464,9 @@ fn lock_file_strict(name: &str, warn_unsupported: bool) -> Result<Option<Flock<F
         })?;
     match Flock::lock(f, FlockArg::LockExclusive) {
         Ok(lock) => Ok(Some(lock)),
-        // No flock support on this filesystem — degrade with an explicit warning
-        // so callers know concurrent writes are not serialized.
+        // No flock support on this filesystem — degrade, silently for
+        // best-effort callers, otherwise with an explicit warning so callers
+        // know concurrent writes are not serialized.
         Err((_, Errno::ENOTSUP | Errno::ENOLCK)) if !warn_unsupported => Ok(None),
         Err((_, e @ (Errno::ENOTSUP | Errno::ENOLCK))) => {
             eprintln!(

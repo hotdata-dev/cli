@@ -62,6 +62,12 @@ mod database_env {
             .env("HOTDATA_API_URL", server.url())
             .env("HOTDATA_API_KEY", "hd_test_key")
             .env("HOTDATA_WORKSPACE", "ws_test")
+            .env("HOTDATA_NO_UPDATE_CHECK", "1")
+            // Keep children off the real home dir (skill auto-update) and any
+            // ambient `.env` in the working directory.
+            .env("HOME", config_dir)
+            .current_dir(config_dir)
+            .env_remove("HOTDATA_APP_URL")
             .env_remove("HOTDATA_DATABASE")
             .arg("--no-input");
         cmd
