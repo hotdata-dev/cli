@@ -43,7 +43,7 @@ Optional: pass **`--debug`** on any command to print verbose HTTP request/respon
 
 The CLI saves a **current workspace** and, for each workspace, a **current database** on this machine (`~/.hotdata/config.yml`). Commands use them when you don't name a workspace or database. They are kept across `hotdata auth logout` / `login`, so a new session resumes where you left off. There is no "default" workspace or database.
 
-- **Only `use` switches.** `hotdata workspaces use [<workspace_id>]` changes the current workspace (it prompts when the id is omitted). `hotdata databases use <id>` changes the current database. Nothing else changes them: `databases create` and `databases fork` do **not** switch to the new database.
+- **Only `use` switches.** `hotdata workspaces use [<workspace_id>]` changes the current workspace (it prompts when the id is omitted). `hotdata databases use <id>` changes the current database. Both modify shared persistent profile configuration (`~/.hotdata/config.yml`) and are intended primarily for interactive sessions. Nothing else changes them: `databases create` and `databases fork` do **not** switch to the new database.
 - **Flags apply to one command only.** `--workspace-id` / `-w` and `--database` (short `-d` on most commands; `--database-id` on `ingest`) target that command and leave the current workspace and database unchanged.
 - `hotdata workspaces list` and `hotdata databases list` mark the current one with `*` in the `CURRENT` column. `hotdata databases unset` clears the current database.
 
@@ -51,7 +51,19 @@ If **`HOTDATA_WORKSPACE`** is set in the environment, the workspace is **locked*
 
 **Omit `--workspace-id` unless you need to target a specific workspace** (and it is not locked by env or session).
 
-**`HOTDATA_DATABASE`** names the database a command uses when `-d/--database` is not given, taking precedence over the saved current database (`hotdata databases use`). An explicit `-d` still wins. Useful for pinning a script or agent session to one database without touching the saved selection.
+**`HOTDATA_DATABASE`** names the database a command uses when `-d/--database` is not given, overriding the saved database selection (`hotdata databases use`) for that invocation or environment without touching `config.yml`. An explicit `-d` / `--database` still wins, and **`hotdata databases use` / `unset` fail** while `HOTDATA_DATABASE` is set.
+
+**Scripts and concurrent agent sessions:** Prefer explicit database selection over `hotdata databases use` so parallel sessions sharing `~/.hotdata/config.yml` do not interfere with each other:
+
+```bash
+hotdata query --database "$DBID" \
+  "SELECT * FROM benchmark.public.trips LIMIT 1"
+```
+
+```bash
+HOTDATA_DATABASE="$DBID" \
+  hotdata query "SELECT * FROM benchmark.public.trips LIMIT 1"
+```
 
 ### Cold starts (worker wake-up)
 
